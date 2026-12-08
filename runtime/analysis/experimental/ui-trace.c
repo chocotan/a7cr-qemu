@@ -16,6 +16,8 @@
 #include "display-service.h"
 #include "release-inhibit.h"
 #include "timecode-service.h"
+#include "gui-model-store.h"
+#include "headless-osd.h"
 
 static int fd = -1;
 static __thread unsigned receives, upm_logs;
@@ -50,6 +52,7 @@ static struct a7cr_timecode_state timecode_state;
 static pthread_mutex_t hdmi_mutex = PTHREAD_MUTEX_INITIALIZER;
 static void (*create_next)(void *, void *, void *, void *, void *, void *, void *, void *);
 static void *create_original;
+static pthread_mutex_t screen_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 static void record(const char *tag, unsigned id, void *message, long result, void *caller)
 {
@@ -88,6 +91,32 @@ static void setup(void)
     if (!set_source_next) set_source_next = dlsym(RTLD_NEXT, "osal_set_msg_src");
 }
 
+static pthread_once_t gui_once = PTHREAD_ONCE_INIT;
+static unsigned gui_stop;
+static void gui_log(const char *tag, const char *detail)
+{
+    char line[1100];
+    int n = snprintf(line, sizeof line, "%s %s\n", tag, detail);
+    if (fd < 0) fd = open("/dev/console", O_WRONLY);
+    if (fd >= 0 && n > 0 && n < (int)sizeof line) (void)!write(fd, line, n);
+}
+static void gui_start(void)
+{
+    int (*stat_queue)(unsigned, unsigned *) = dlsym(RTLD_NEXT, "osal_stat_msgq");
+    unsigned state[4] = {0};
+    if (!stat_queue || stat_queue(GUI_MODEL_QUEUE, state) || state[1] || state[2] || state[3]) {
+        gui_log("GUI_MODEL_FAILED", "queue ownership unknown; caller retains packet");
+        return;
+    }
+    int claim = open("/log/qemu/gui-model.claim", O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    if (claim < 0 || close(claim)) {
+        gui_log("GUI_MODEL_FAILED", "exclusive per-boot claim unavailable");
+        return;
+    }
+    struct gui_model_store_ops ops = {NULL, size_next, free_next, hosd_persist, gui_log, &gui_stop};
+    if (gui_model_service_start(&ops)) gui_log("GUI_MODEL_FAILED", "state endpoint initialization failed");
+}
+
 static void inject_menu_now(void);
 static int menu_after_screen;
 /* Cache the flag at load time: the app can clear or rewrite environ before the
@@ -119,9 +148,8 @@ static void observe_create(void *a, void *b, void *c, void *d, void *e, void *f,
         inject_menu_now();
 }
 
-/* Inject the MENU tap from inside the app at the moment a screen exists: guest
-   sleeps and host stdio writes are both unreliable here, and the queue the app
-   really reads is its own I-InputEvent mailbox (0x7ae0xx), not 0x5503e0. */
+/* AppFw's native input callback copies an InfraInputEvent to SID 0x5503e0.
+ * Dynamic 0x7ae0xx callback mailboxes interpret source==destination as shutdown. */
 static void inject_menu_now(void)
 {
     static int done;
@@ -132,26 +160,7 @@ static void inject_menu_now(void)
         return;
     }
     done = 1;
-    /* Parse the queue locally: the host's glibc headers redirect strtoul to
-       __isoc23_strtoul, which the guest's glibc 2.25 does not provide (measured:
-       "symbol lookup error: undefined symbol: __isoc23_strtoul" right here). */
-    const char *env = getenv("A7CR_KEY_QUEUE");
-    unsigned queue = 0x7ae094u;
-    if (env && *env) {
-        unsigned value = 0, digits = 0;
-        if (env[0] == '0' && (env[1] == 'x' || env[1] == 'X')) env += 2;
-        for (; *env; env++) {
-            unsigned digit;
-            char c = *env;
-            if (c >= '0' && c <= '9') digit = (unsigned)(c - '0');
-            else if (c >= 'a' && c <= 'f') digit = (unsigned)(c - 'a' + 10);
-            else if (c >= 'A' && c <= 'F') digit = (unsigned)(c - 'A' + 10);
-            else break;
-            value = (value << 4) | digit;
-            if (++digits > 8) break;
-        }
-        if (digits) queue = value;
-    }
+    const unsigned queue = 0x5503e0u;
     for (int status = 1; status >= 0; status--) {
         void *msg = NULL;
         if (allocate_next(queue, &msg, 32, 1) || !msg) {
@@ -160,10 +169,11 @@ static void inject_menu_now(void)
         }
         unsigned *w = msg;
         for (int i = 0; i < 8; i++) w[i] = 0;
-        w[0] = 0x1ab; w[1] = 0; w[2] = (unsigned)status; w[4] = 0; w[6] = 1;
+        w[0] = 0x1ab; w[2] = (unsigned)status; w[3] = (unsigned)!status; w[6] = 1;
         set_source_next(msg, queue);
+        record("KEY_INJECT_APP_REQUEST", queue, msg, 0, __builtin_return_address(0));
         int rc = send_next(queue, msg);
-        record("KEY_INJECT_APP", queue, msg, rc, __builtin_return_address(0));
+        record("KEY_INJECT_APP_RESULT", queue, NULL, rc, __builtin_return_address(0));
         if (rc) free_next(queue, msg);
     }
 }
@@ -174,22 +184,25 @@ static void arm(void)
     void *symbol = dlsym(RTLD_DEFAULT, "Application_System_Init");
     if (!symbol || !dladdr(symbol, &info) || !info.dli_fbase) return;
     uintptr_t base = (uintptr_t)info.dli_fbase;
-    if (base == app_base) return;
+    if (__atomic_load_n(&app_base, __ATOMIC_ACQUIRE) == base) return;
+    pthread_mutex_lock(&screen_mutex);
+    if (app_base == base) { pthread_mutex_unlock(&screen_mutex); return; }
     uintptr_t *slot = (uintptr_t *)(base + 0x58dbf38UL);
-    /* Refuse an unknown image/slot rather than overwrite an unrelated pointer. */
-    if (*slot != base + 0x17cdbe0UL) {
+    if ((uintptr_t)symbol != base + 0x17969f8UL || *slot != base + 0x17cdbe0UL) {
         record("SLOT_MISMATCH", 0, NULL, *slot - base, symbol);
+        pthread_mutex_unlock(&screen_mutex);
         return;
     }
     if (mprotect((void *)((uintptr_t)slot & ~4095UL), 4096, PROT_READ | PROT_WRITE)) {
         record("SLOT_MPROTECT_FAIL", 0, NULL, -1, symbol);
+        pthread_mutex_unlock(&screen_mutex);
         return;
     }
-    if ((void *)*slot == (void *)observe_create) { app_base = base; return; }
     create_next = (void *)*slot;
     create_original = (void *)*slot;
     *slot = (uintptr_t)observe_create;
-    app_base = base;
+    __atomic_store_n(&app_base, base, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&screen_mutex);
     record("SCREEN_ARMED", 0, NULL, *slot, symbol);
     {
         static int env_logged;
@@ -282,6 +295,10 @@ int osal_rcv_msg_tmo(unsigned id, void **message, long timeout)
     if (!rc && (!n || ((id == 0x5503e0u || app_caller || frame_queue) && n < 100))) record("RECV_GOT", id, message ? *message : NULL, rc, caller);
     /* A timeout on an appFw wait is what the BB wrapper turns into its model-system
        assert; log the queue so the missing reply is named, not guessed. */
+    if (!rc && id == 0x5503e0u && message && *message && size_next &&
+        size_next(*message) == 32 && source_next(*message) == 0x5503e0u &&
+        ((const unsigned *)(*message))[0] != 0x66u)
+        record("INPUT_RECEIVED", id, *message, rc, caller);
     if (rc && app_caller) record("RECV_TIMEOUT", id, NULL, rc, caller);
     return rc;
 }
@@ -316,6 +333,12 @@ __attribute__((noreturn)) void __assert_fail(const char *assertion, const char *
 static int osal_snd_msg_impl(unsigned id, void *message)
 {
     setup();
+    if (id == GUI_MODEL_QUEUE && getenv("A7CR_DISPLAY_MODEL")) {
+        pthread_once(&gui_once, gui_start);
+        int rc;
+        if (gui_model_service_send(id, message, &rc)) return rc;
+        return -1021;
+    }
     if (id == 0x92840747u && message && size_next && size_next(message) >= 4 &&
         ((const unsigned short *)message)[1] == 0x327u) {
         static int once;
@@ -336,15 +359,8 @@ static int osal_snd_msg_impl(unsigned id, void *message)
         record("FRAME_LOCAL_SEND",id,message,0,__builtin_return_address(0));
     int audio_rc;
     if (getenv("A7CR_DISPLAY_MODEL") && a7cr_audio_dispatch(id,message,&audio_rc)) {
-        /* The audio device model recognises its wire shapes by destination and
-           returns -1021/-1024 for anything else. Those are "not mine", not a
-           verdict on the message: claiming them made an unrelated 200d/0x327
-           send fail and abort the worker at bb_ipsx:906. */
-        if (audio_rc != -1021 && audio_rc != -1024) {
-            record("AUDIO_DISPATCH", id, message, audio_rc, __builtin_return_address(0));
-            return audio_rc;
-        }
-        record("AUDIO_NOT_MINE", id, message, audio_rc, __builtin_return_address(0));
+        record("AUDIO_DISPATCH", id, NULL, audio_rc, __builtin_return_address(0));
+        return audio_rc;
     }
     /* A7C2 solution for the same wrapper: the 0x92840747 endpoint must be served,
         not refused (a refused send is fatal, appFw's send_and_wait_cmp_i asserts at

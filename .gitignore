@@ -3,6 +3,7 @@
 /source/upstream/*.tar.xz
 /source/upstream/*.rpm
 /BODYDATA.DATA
+/BODYDATA.DAT
 /incoming/
 /runtime/bodydata-cache/
 /runtime/tmp/
@@ -33,3 +34,8 @@ __pycache__/
 /runtime/analysis/experimental/**/*.ko
 /runtime/analysis/experimental/**/*.so
 /runtime/work/
+/runtime/analysis/audio-owner-check/
+/runtime/analysis/tmpdir/
+/validation/evidence/*.log
+/validation/evidence/app-evidence.json
+/validation/evidence/ui-boot-screen-evidence.json

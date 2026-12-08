@@ -104,8 +104,8 @@ static int peek(int fd, unsigned long address, void *data, size_t length) {
 static int identity(int fd, unsigned long base, struct hosd_frame *f, unsigned long *fb_out, unsigned long *bitmap_out) {
     unsigned long mgr, fb, on, off, bitmap;
     unsigned short geometry[2];
-    /* A7CR f37b0 / f3f00..f4208; these offsets differ from FX30. */
-    if (peek(fd, base + 0x2d0580, &mgr, 8) || peek(fd, mgr + 8, &fb, 8) ||
+    /* libObj f8040 -> f82e0 -> f89ec; bitmap constructor f66d4. */
+    if (peek(fd, base + HOSD_MANAGER_OFFSET, &mgr, 8) || peek(fd, mgr + 8, &fb, 8) ||
         peek(fd, fb + 0x68, &on, 8) || peek(fd, fb + 0x70, &off, 8) ||
         !((on == fb + 0x20 && off == fb + 0x40) || (on == fb + 0x40 && off == fb + 0x20)) ||
         peek(fd, on, &bitmap, 8) || !bitmap || peek(fd, on + 0x10, &f->id, 4) ||
@@ -145,7 +145,7 @@ int hosd_capture_frame(unsigned long base, const struct hosd_native *api, struct
     if (fd < 0) return -1;
     unsigned long mgr = 0, fb = 0, locked_fb = 0, bitmap = 0, vptr = 0;
     unsigned int sid = 0;
-    int ok = !peek(fd, base + 0x2d0580, &mgr, 8) && !peek(fd, mgr + 8, &fb, 8) &&
+    int ok = !peek(fd, base + HOSD_MANAGER_OFFSET, &mgr, 8) && !peek(fd, mgr + 8, &fb, 8) &&
              !peek(fd, fb + 0x98, &sid, 4) && sid;
     int semaphore = 0, reference = 0, reader = 0, raster = 0;
     const char *phase = "framebuffer";
@@ -169,17 +169,17 @@ int hosd_capture_frame(unsigned long base, const struct hosd_native *api, struct
     if (ok) ok = !identity(fd, base, &current, &locked_fb, &bitmap) && locked_fb == fb &&
         current.id == requested->id && current.width == requested->width &&
         current.height == requested->height && current.format == requested->format &&
-        !peek(fd, bitmap, &vptr, 8) && vptr == base + 0x254630;
+        !peek(fd, bitmap, &vptr, 8) && vptr == base + HOSD_BITMAP_VPTR_OFFSET;
     if (ok) { phase = "AddRef"; status = api->addref((void *)bitmap); reference = status == 0; ok = reference; }
     if (ok) {
         for (unsigned int attempt = 0; ; attempt++) {
             phase = "ReadLock-poll"; status = api->read_lock((void *)bitmap, 0, &bits);
-            reader = status == 0 && bits;
+            reader = status == 0;
             if (reader) break;
             if (attempt >= 200) break;
             usleep(2000);
         }
-        ok = reader;
+        ok = reader && bits;
     }
     if (ok) {
         for (unsigned int attempt = 0; ; attempt++) {

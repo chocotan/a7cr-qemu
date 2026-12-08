@@ -62,13 +62,15 @@ static int dispatch(unsigned int destination,void *request,const struct full_ima
         return reject(io,result,"0203-playback-not-supported");
     }
     if (frame!=0x200d) return 0;
+    if (enabled==FULL_AUDIO_BOOT && command==0x032b)
+        return reject(io,result,"032b-playback-not-supported");
     unsigned int wire_command=command;
-    /* FX30 wire IDs; reuse the existing operation/state model without rewriting requests. */
+    /* A7CR appFw 34ea96c/34eb0b0/34ec544/34ec694 uses native A7C2 IDs.
+     * Retain only non-conflicting legacy M4 aliases. */
     switch (wire_command) {
+    case 0x0330:case 0x033f:case 0x0327:case 0x0329:case 0x032c:case 0x032a:break;
     case 0x032e: command=0x0330;break;
     case 0x033d: command=0x033f;break;
-    case 0x0327: command=0x0329;break;
-    case 0x032a: command=0x032c;break;
     case 0x0328: command=0x032a;break;
     case 0x0325: command=0x0327;break;
     default: return 0;

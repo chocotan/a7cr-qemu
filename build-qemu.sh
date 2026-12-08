@@ -80,10 +80,10 @@ bwrap --unshare-net --die-with-parent --clearenv --ro-bind / / \
       --enable-tcg --enable-gtk --enable-sdl --enable-pixman --enable-seccomp \
       --enable-fdt=internal --disable-opengl --disable-download --disable-docs \
       --disable-containers --disable-werror --disable-tools --enable-vvfat --enable-qcow1
-    ninja -j"$3" qemu-system-aarch64
+    ninja -j"$2" qemu-system-aarch64
     cc -shared -fPIC -O2 -I "$1/subprojects/dtc/libfdt" \
       "$1"/subprojects/dtc/libfdt/*.c -Wl,-soname,libfdt.so.1 -o libfdt.so.1
-    make -C "$1/subprojects/dtc" -j"$3" NO_PYTHON=1 NO_YAML=1 EXTRA_CFLAGS=-Wno-error dtc
+    make -C "$1/subprojects/dtc" -j"$2" NO_PYTHON=1 NO_YAML=1 EXTRA_CFLAGS=-Wno-error dtc
   ' build "$src" "$(nproc)"
 if [[ "$stage_only" == 1 ]]; then
   printf 'STAGED_QEMU_BINARY=%s\n' "$stage/build/qemu-system-aarch64"

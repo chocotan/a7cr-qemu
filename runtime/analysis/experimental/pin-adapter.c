@@ -91,11 +91,12 @@ int a7cr_audio_dispatch(unsigned destination,void *request,int *rc)
     if(destination==NATIVE_DIG_LEVEL_SID)return native_dig_level_dispatch(destination,request,&io,1,rc);
     if(destination!=FULL_AUDIO_INPUT || !request || !io.size || io.size(request)<4)return 0;
     const unsigned short *q=request;
-    /* A7CR producers 35bb46c,35bc5dc,35bc6d8,35bc7a8,35bba20,35bc818.
-     * The functional capability owner has no audio input devices. */
+    /* Native A7CR appFw 34ea96c/34eb0b0/34ec544/34ec694; legacy M4
+     * aliases remain where unambiguous. No audio input devices are exposed. */
     if(q[0]!=0x200d)return 0;
     switch(q[1]){
-    case 0x0325:case 0x0327:case 0x0328:case 0x032a:case 0x032e:case 0x033d:break;
+    case 0x0325:case 0x0327:case 0x0328:case 0x0329:case 0x032a:case 0x032b:
+    case 0x032c:case 0x032e:case 0x0330:case 0x033d:case 0x033f:break;
     default:return 0;
     }
     return full_audio_dispatch_capabilities(destination,request,&io,FULL_AUDIO_BOOT,FULL_AUDIO_CAPS_INPUTLESS,rc);

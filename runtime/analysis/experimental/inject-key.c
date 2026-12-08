@@ -35,6 +35,7 @@ static int submit(unsigned int queue,unsigned int src,const unsigned int body[5]
     if(app){
         for(int i=0;i<8;i++)words[i]=0;
         words[0]=body[0];words[1]=body[1];words[2]=body[2];
+        words[3]=body[2]==0?1:0;
         words[4]=body[3];words[6]=body[4];
     }else for (int i = 0; i < 5; ++i) words[i] = body[i];
     osal_set_msg_src(message, src);
@@ -127,10 +128,8 @@ static int run(int argc, char **argv) {
     unsigned int queue = field(argv[1], &ok), src = field(argv[2], &ok);
     unsigned int body[5];
     for (int i = 0; i < 5; ++i) body[i] = field(argv[3 + i], &ok);
-    /* A7C2's InfraInput receiver reads 0x5503e0; A7CR's I-InputEvent threads wait on
-       their own 0x7ae0xx queues, so the destination is the caller's evidence-backed
-       choice: app mode only requires source == queue. */
-    if (!ok || !queue || (app?src!=queue:src==queue)) { printf("INJECT_KEY_BAD_ARGS\n"); return 2; }
+    /* AppFw 1798994 copies exactly this record to its fixed queue. */
+    if (!ok || !queue || (app?(queue!=0x005503e0 || src!=queue):src==queue)) { printf("INJECT_KEY_BAD_ARGS\n"); return 2; }
     return submit(queue,src,body,app,1);
 }
 #ifndef INJECT_KEY_HOST_TEST

@@ -8,6 +8,8 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+_Static_assert(SYSTEM_SOUND_BYTES+0x40<=SYSTEM_SOUND_CAPACITY,"sound owner capacity");
+
 unsigned long long system_sound_digest(const volatile unsigned char *p,unsigned long n) {
     unsigned long long h=0xcbf29ce484222325ULL;
     for (unsigned long i=0;i<n;i++) h=(h^p[i])*0x100000001b3ULL;

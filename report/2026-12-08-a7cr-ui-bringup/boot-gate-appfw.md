@@ -1,5 +1,7 @@
 # A7CR `create_screen(0x308)` 之后的启动门与拍摄界面 id（只读静态逆向）
 
+> 这是早期静态调查的范围与未知项记录。后续原线程快照确定音频等待，修复后原厂主界面、MENU、DOWN导航均已通过；无需完整成像模拟，见 [最终验收](README.md)。表基址更正已同步至 JSON。
+
 日期：2026-12-08。对象：`final/a7cr-qemu/runtime/analysis/menu-root/usr/lib/appFw.so`
 （99,960,744 B，SHA-256 `6848096ac8c0c736dd084ee813215c2937c055908c36660cf274ba7249db608e`）。
 只读：以 `rb`/objdump 读取，未改固件、未改既有 `.py`、未写 `/tmp`。

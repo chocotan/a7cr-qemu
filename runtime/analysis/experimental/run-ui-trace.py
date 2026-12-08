@@ -29,7 +29,7 @@ def digest(path):
 
 def build_shared(root, output, sources):
     command = ['clang', '--target=aarch64-linux-gnu', '-std=gnu11', '-fuse-ld=lld', '-nostdlib',
-               '-O2', '-mno-outline-atomics', '-shared', '-fPIC', '-Wall', '-Wextra',
+               '-O2', '-mno-outline-atomics', '-shared', '-fPIC', '-Wall', '-Wextra', '-Wl,-z,defs',
                '-DSYSTEM_SOUND_OWNER_LIBRARY', '-DHOSD_PATH="/log/qemu/a7cr-osd-frame.bin"',
                '-isystem', '/usr/aarch64-linux-gnu/include',
                *map(str, sources),
@@ -59,6 +59,7 @@ def identity_fat(identity):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--bodydata', type=Path)
     parser.add_argument('--seconds', type=float, default=90)
     parser.add_argument('--seed-power', action='store_true')
     parser.add_argument('--hdmi-observer', action='store_true')
@@ -97,7 +98,7 @@ def main():
         parser.error('--seconds must be between 1 and 600')
     baseline = KIT / 'menu-root'
     identity = json.loads((KIT / 'native-assets.json').read_text())
-    package = KIT.parents[1] / 'BODYDATA.DATA'
+    package = args.bodydata or KIT.parents[1] / 'BODYDATA.DATA'
     if identity['model'] != '0x20030013' or identity['region'] != 0:
         raise RuntimeError('manifest is not an A7CR ALLLANG package')
     if digest(package) != identity['package_sha256']:
@@ -164,6 +165,11 @@ def main():
                             str(root / 'lib/libc-2.25.so'), str(root / 'lib/ld-2.25.so'),
                             '-Wl,--dynamic-linker=/lib/ld-linux-aarch64.so.1',
                             '-o', str(sim / 'probe-setup-fields')], check=True)
+        for source in ('test-app-input',):
+            selftest = run / (source + '-selftest')
+            subprocess.run(['cc', '-Wall', '-Wextra', '-Werror', str(HERE / (source + '.c')),
+                            '-o', str(selftest)], check=True)
+            subprocess.run([str(selftest)], check=True)
         osd_test = run / 'osd-content-selftest'
         subprocess.run(['cc', '-Wall', '-Wextra', '-Werror',
                         str(HERE / 'test-headless-osd.c'), '-o', str(osd_test)], check=True)
@@ -190,7 +196,8 @@ def main():
                         *[str(HERE / 'device-models' / name) for name in
                           ('audio-device.c', 'audio-capabilities.c', 'sound-table.c', 'system-sound-owner.c')],
                           str(HERE / 'dmm-service.c'), '-o', str(audio_test)], check=True)
-          subprocess.run([str(audio_test), str(root / 'cp/SysSound.bin')], check=True)
+          subprocess.run([str(audio_test), str(root / 'cp/SysSound.bin'),
+                          str(root / 'usr/share/avsystemsound/beeplist.txt')], check=True)
         build_shared(root, sim / 'ui-trace.so',
                      [HERE / name for name in ('ui-trace.c', 'hdmi-register.c',
                       'updater-close.c', 'capid-service.c', 'capid-adapter.c',
@@ -198,6 +205,7 @@ def main():
                       'dmm-adapter.c', 'display-service.c', 'release-inhibit.c',
                       'timecode-service.c', 'pin-adapter.c', 'pin-link.c', 'dig-level-device.c',
                       'resource-lz.c', 'sony-lz77.c', 'headless-osd.c', 'osd-adapter.c',
+                      'gui-model-wire.c', 'gui-model-store.c',
                       'device-models/pin-registry-core.c', 'device-models/vef-device.c',
                       'device-models/scalar-device.c', 'device-models/adf-device.c',
                       'device-models/hdmi-pin-device.c',
@@ -248,7 +256,8 @@ def main():
                      'test-a7cr-audio.c', 'dig-level-device.c', 'dig-level-device.h',
                      'test-dig-level-device.c', 'resource-lz.c', 'sony-lz77.c', 'sony-lz77.h',
                      'test-sony-lz77.c', 'bitmap_preview.py', 'headless-osd.c', 'headless-osd.h',
-                     'test-headless-osd.c', 'osd-adapter.c', 'seed-setup-complete.c',
+                     'test-headless-osd.c', 'osd-adapter.c', 'gui-model-store.c', 'gui-model-store.h',
+                     'gui-model-wire.c', 'gui-model-wire.h', 'inject-key.c', 'test-app-input.c', 'seed-setup-complete.c',
                      'test-setup-complete.c', 'seed-date-clock.c', 'test-date-clock.c'):
             shutil.copy2(HERE / name, snapshots / name)
         shutil.copytree(HERE / 'device-models', snapshots / 'device-models')
@@ -304,20 +313,20 @@ def main():
                        *(['/simulation/system-sound-owner || exit $?'] if args.audio_model else []),
                        'export A7CR_DISPLAY_MODEL=1']
         if args.inspect_thread:
-            script += [
-                '/simulation/thread-inspect 0; echo INSPECT_BAD_TID_RC=$?',
-                '(', 'sleep 10', 'for sample in 1 2 3; do',
-                '  for comm in /proc/[0-9]*/task/[0-9]*/comm; do',
-                '    read -r name < "$comm" || continue',
-                '    case "$name" in AppFw|SeqQueueCommon|SeqQueueDispSwi|SeqThreadPool1|SeqThreadPool2|ExternalOSDIF|MPGRM_GPE0|MPGRM_GPE0_COMP|grm_gpe|uxengine_res1|uxengine_res2|IMD-RM|IMD-Default)',
-                '      path=${comm%/comm}; tid=${path##*/}',
-                '      echo THREAD_INSPECT_TARGET name=$name tid=$tid',
-                '      /simulation/thread-inspect "$tid"',
-                '    ;; esac', '  done', '  sleep 10', 'done', ') &']
+            script += ['/simulation/thread-inspect 0; echo INSPECT_BAD_TID_RC=$?']
+
+        if os.environ.get('A7CR_KEY_QUEUE', '0x5503e0') != '0x5503e0':
+            raise ValueError('App32 input requires the original 0x5503e0 queue')
         key_plan = []
         for item in (args.keys.split(',') if args.keys else []):
             code, _, at = item.partition('@')
-            key_plan.append((code.strip(), float(at or 0)))
+            key_codes = {'MENU': 0x1ab, 'ENTER': 0x1ac, 'UP': 0x3,
+                         'DOWN': 0x30, 'LEFT': 0x15, 'RIGHT': 0x1af}
+            code_value = key_codes[code.strip().upper()] if code.strip().upper() in key_codes else int(code.strip(), 0)
+            at_value = float(at or 0)
+            if not 0 <= code_value <= 0xffffffff or not 0 <= at_value <= args.seconds:
+                raise ValueError('key code or time outside the run bounds')
+            key_plan.append((hex(code_value), at_value))
         if args.inject_menu:
             key_plan.append(('0x1ab', float(args.inject_menu)))
         if key_plan:
@@ -328,15 +337,18 @@ def main():
             previous = 0.0
             for code, at in key_plan:
                 script.append('  sleep %g' % max(0.0, at - previous))
-                script.append('  /simulation/inject-key --app %s %s %s 0 1 0 1' % (key_queue, key_queue, code))
-                script.append('  sleep 1')
-                script.append('  /simulation/inject-key --app %s %s %s 0 0 0 1' % (key_queue, key_queue, code))
+                script.append('  /simulation/inject-key --app %s %s %s 0 1 0 0' % (key_queue, key_queue, code))
+                script.append('  sleep 0.05')
+                script.append('  /simulation/inject-key --app %s %s %s 0 0 0 0' % (key_queue, key_queue, code))
                 script.append('  echo A7CR_KEY_TAP_DONE %s rc=$?' % code)
-                previous = at + 1
+                previous = at + 0.05
             script.append(') &')
         script += ['echo A7CR_TRACE_SETUP_COMPLETE',
                    "/usr/bin/bootin.elf 'target=qemu ' dmode=3 &",
                    'echo A7CR_CONSOLE_SHELL_READY']
+        if args.inspect_thread:
+            script += ['/simulation/thread-inspect --watch &']
+        script.append('wait')
         # Let the package's own init reach its final `exec /bin/sh </dev/ttyAMA0`:
         # that is the path proven to accept host-typed commands (a7cr.run is set,
         # so the session block still ran).
@@ -391,17 +403,18 @@ def main():
             # same GPE surface, so a once-at-the-end pmemsave would only show the last
             # state of whatever screen happens to be up.
             frames = []
+            sampling_started = time.monotonic()
             last_sample = 0.0
             fb = None
             while time.monotonic() < deadline:
                 if guest.proc.poll() is not None:
                     raise RuntimeError('QEMU exited early; see ' + str(guest.console))
                 if args.frame_every and time.monotonic() - last_sample >= args.frame_every:
-                    seen = re.findall(r'GPE_MIN FILL addr=(0x[0-9a-f]+) bytes=(\d+)',
+                    seen = re.findall(r'OSD_HEADLESS_PERSISTED\s+seq=(\d+)[^\n]*?phys=(0x[0-9a-f]+) geometry=640x480 bytes=614400',
                                       (run / 'console.log').read_text(errors='replace'))
                     if seen:
-                        fb = (int(seen[-1][0], 16), int(seen[-1][1]))
-                    if fb and fb[1] <= 0x4000000:
+                        fb = (int(seen[-1][1], 16), 614400)
+                    if fb and 0x410000000 <= fb[0] <= 0x500000000 - fb[1]:
                         raw = run / ('frame-%03d.bin' % len(frames))
                         shot = run / ('frame-%03d.png' % len(frames))
                         guest.pmemsave(fb[0], fb[1], raw)
@@ -409,6 +422,8 @@ def main():
                         if len(bits) == 614400:
                             shot.write_bytes(bitmap_png(bits))
                             frames.append({'file': shot.name, 'bytes': len(bits),
+                                           'elapsed_seconds': round(time.monotonic() - sampling_started, 3),
+                                           'physical': hex(fb[0]), 'osd_sequence': int(seen[-1][0]),
                                            'nonzero': sum(1 for b in bits if b),
                                            'sha256': digest(raw)})
                         else:
@@ -421,8 +436,8 @@ def main():
             guest.screendump(run / 'screen.ppm')
             rendered = guest.console.read_text(errors='replace')
             bitmaps = set()
-            for match in re.finditer(r'GPE_MIN FILL addr=(0x[0-9a-f]+) bytes=(\d+).*?result=0', rendered):
-                address, count = int(match[1], 16), int(match[2])
+            for match in re.finditer(r'OSD_HEADLESS_PERSISTED[^\n]*?phys=(0x[0-9a-f]+) geometry=640x480 bytes=614400', rendered):
+                address, count = int(match[1], 16), 614400
                 if 0x410000000 <= address < 0x500000000 and 0 < count <= 0x4000000 and address + count <= 0x500000000:
                     bitmaps.add((address, count))
             for address, count in sorted(bitmaps)[:8]:
@@ -442,6 +457,7 @@ def main():
                  'pin_metadata_connections': len(re.findall(r'PIN_LINK_METADATA [^\n]*request_free_rc=0', text)),
                  'pin_connection_replies_freed': len(re.findall(r'PIN_LINK_NATIVE_REPLY_FREE [^\n]*rc=0 native_reply_freed=1', text)),
                  'pin_connection_faults': text.count('PIN_LINK_FAULT ') + text.count('PIN_LINK_REQUEST_FREE_FAULT '),
+                 'gui_model_failed': text.count('GUI_MODEL_FAILED '),
                  'has_exception': '[Exception Syndrome]' in text,
                  'resource_lz_decoded': text.count('A7CR_RESOURCE_LZ_OK '),
                  'resource_lz_failed': text.count('A7CR_RESOURCE_LZ_FAIL '),
@@ -460,8 +476,8 @@ def main():
                      r'UI_TRACE CREATE_SCREEN_ENTER [^\n]*id=(0x[0-9a-f]+|\d+)', text)]}
         facts['first_setup_bypassed'] = bool(
             args.skip_setup and facts['first_setup_seed_readback'] and facts['native_clock_readback'] and
-            0x355 in facts['original_screen_ids'] and 0x12e not in facts['original_screen_ids'])
-        facts['touch_guide_created'] = 0x1e9 in facts['original_screen_ids']
+            0x347 in facts['original_screen_ids'] and 0x343 in facts['original_screen_ids'])
+        facts['touch_guide_created'] = 0x1e6 in facts['original_screen_ids']
         facts['first_setup_fields'] = {
             field: int(value) for field, value in re.findall(
                 r'SETUP_SEED_READBACK id=(0x[0-9a-f]+) bytes=1 value=(\d+)', text)}
@@ -500,9 +516,7 @@ def main():
         print(json.dumps(facts), flush=True)
         if not facts['setup_complete']:
             raise RuntimeError('guest setup failed before app launch; see console.log')
-        # The A7M4 acceptance check (screen 0x355 present, 0x12e absent) does not
-        # apply to A7CR's screen ids; report the ids instead of failing the run.
-        if args.skip_setup and (not facts['first_setup_bypassed'] or facts['touch_guide_created']):
+        if args.skip_setup and not facts['first_setup_bypassed']:
             print('SETUP_BYPASS_UNPROVEN (A7CR screen ids: %s)' % facts['original_screen_ids'], flush=True)
         if args.firmware_identity and not facts['identity_readback_verified']:
             raise RuntimeError('virtual identity FAT readback did not match; see console.log')
@@ -510,7 +524,9 @@ def main():
             raise RuntimeError('original guest exception preserved; see console.log')
         if args.display_model and (not facts['osd_consumer_started'] or facts['osd_consumer_failed']):
             raise RuntimeError('OSD consumer did not start or rejected an incomplete frame; see console.log')
-        if args.display_model and (not facts['sound_qmp_readback']['source_matches'] or
+        if args.display_model and facts['gui_model_failed']:
+            raise RuntimeError('GUI state consumer failed; see console.log')
+        if args.display_model and args.audio_model and (not facts['sound_qmp_readback']['source_matches'] or
                                    not facts['sound_qmp_readback']['guard_zero']):
             raise RuntimeError('virtual sound RAM readback mismatch; see console.log')
     except Exception as error:

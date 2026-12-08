@@ -14,6 +14,16 @@
 #define HOSD_TIMEOUT (-1022)
 #define HOSD_IDLE_MS 1000L
 #define HOSD_PAIR_MS 5000L
+/* A7CR/C2 libObj SHA256 c0897d72...; offsets verified from code and relocations. */
+#define HOSD_MANAGER_OFFSET 0x2ebde0UL
+#define HOSD_BITMAP_VPTR_OFFSET 0x26d210UL
+#define HOSD_ADDREF_OFFSET 0x100d28UL
+#define HOSD_READ_LOCK_OFFSET 0x100cd8UL
+#define HOSD_READ_UNLOCK_OFFSET 0x100cecUL
+#define HOSD_RELEASE_OFFSET 0x100d3cUL
+#define HOSD_PHYSICAL_OFFSET 0x100cb0UL
+#define HOSD_ROW_PIXELS_OFFSET 0x100eacUL
+#define HOSD_SIZE_OFFSET 0x100c3cUL
 struct hosd_metadata {
     unsigned char gui[80], widgets[256][96], extra[16], present[258];
 };

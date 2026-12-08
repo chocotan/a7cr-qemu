@@ -51,11 +51,12 @@ void a7cr_osd_start(unsigned long base)
     started=1;libobj=base;
     native=(struct hosd_native){
         dlsym(RTLD_NEXT,"osal_wai_sem_tmo"),dlsym(RTLD_NEXT,"osal_sig_sem"),
-        (void *)(base+0xfc498),dlsym(RTLD_DEFAULT,"GRM_bitmapReadLockBits"),
+        (void *)(base+HOSD_ADDREF_OFFSET),dlsym(RTLD_DEFAULT,"GRM_bitmapReadLockBits"),
         dlsym(RTLD_DEFAULT,"GRM_bitmapReadUnlockBits"),dlsym(RTLD_DEFAULT,"GRM_bitmapRelease"),
         dlsym(RTLD_DEFAULT,"GRM_bitmapGetPhysicalAddress"),dlsym(RTLD_DEFAULT,"GRM_bitmapGetRowPixelCount"),
-        dlsym(RTLD_DEFAULT,"GRM_bitmapGetSize"),dlsym(RTLD_DEFAULT,"a7cr_raster_trylock"),
-        dlsym(RTLD_DEFAULT,"a7cr_raster_unlock"),record};
+        /* gpe-min retains its a7m4 export names and owns the shared writer mutex. */
+        dlsym(RTLD_DEFAULT,"GRM_bitmapGetSize"),dlsym(RTLD_DEFAULT,"a7m4_raster_trylock"),
+        dlsym(RTLD_DEFAULT,"a7m4_raster_unlock"),record};
     ops=(struct hosd_ops){dlsym(RTLD_NEXT,"osal_rcv_msg_tmo"),dlsym(RTLD_NEXT,"osal_msg_size"),
         dlsym(RTLD_NEXT,"osal_get_msg_src"),dlsym(RTLD_NEXT,"osal_free_msg"),
         dlsym(RTLD_NEXT,"osal_valloc_msg_wait"),dlsym(RTLD_NEXT,"osal_set_msg_src"),
@@ -67,7 +68,12 @@ void a7cr_osd_start(unsigned long base)
        !native.release || !native.physical || !native.row_pixels || !native.size ||
        !native.try_raster || !native.unlock_raster || !ops.receive || !ops.size || !ops.source ||
        !ops.release || !ops.allocate || !ops.set_source || !ops.send ||
-       (unsigned long)native.read_lock!=base+0xfc448 || (unsigned long)native.physical!=base+0xfc420 ||
+       (unsigned long)native.read_lock!=base+HOSD_READ_LOCK_OFFSET ||
+       (unsigned long)native.read_unlock!=base+HOSD_READ_UNLOCK_OFFSET ||
+       (unsigned long)native.release!=base+HOSD_RELEASE_OFFSET ||
+       (unsigned long)native.physical!=base+HOSD_PHYSICAL_OFFSET ||
+       (unsigned long)native.row_pixels!=base+HOSD_ROW_PIXELS_OFFSET ||
+       (unsigned long)native.size!=base+HOSD_SIZE_OFFSET ||
        hosd_claim("/log/qemu/a7cr-osd.claim","/proc/modules",stat_queue,record)){
         record("A7CR_OSD_START_FAILED","original API/queue ownership validation failed");
     }else if(__cxa_atexit(finish,0,0)){
@@ -75,7 +81,7 @@ void a7cr_osd_start(unsigned long base)
     }else{
         int rc=pthread_create(&thread,0,hosd_worker,&ops);
         if(rc)record("A7CR_OSD_START_FAILED","cannot create consumer");
-        else{live=1;record("A7CR_OSD_OWNER_STARTED","A7CR mgr=2d0580 bitmap_vptr=254630 native lease and shared raster lock");}
+        else{live=1;record("A7CR_OSD_OWNER_STARTED","A7CR mgr=2ebde0 bitmap_vptr=26d210 native lease and shared raster lock");}
     }
     pthread_mutex_unlock(&lifecycle);
 }

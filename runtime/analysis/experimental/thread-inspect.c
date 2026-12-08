@@ -2,6 +2,7 @@
  * always detach; no application registers or memory are changed. */
 #define _GNU_SOURCE
 #include <errno.h>
+#include <dirent.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,13 +22,8 @@ static unsigned long peek(pid_t tid, unsigned long address, int *ok)
     if (errno) *ok = 0;
     return word;
 }
-static int run(int argc, char **argv)
+static int inspect(pid_t tid)
 {
-    if (argc != 2) return 2;
-    char *end;
-    unsigned long parsed = firmware_strtoul(argv[1], &end, 10);
-    if (*end || parsed < 1 || parsed > 0x7fffffffUL) return 2;
-    pid_t tid = (pid_t)parsed;
     if (ptrace(PTRACE_ATTACH, tid, 0, 0)) {
         printf("THREAD_INSPECT ATTACH_FAIL tid=%d errno=%d\n", tid, errno);
         return 3;
@@ -76,6 +72,53 @@ detach:
     }
     printf("THREAD_INSPECT DETACHED tid=%d result=%d\n", tid, result);
     return result;
+}
+static int run(int argc, char **argv)
+{
+    setvbuf(stdout, NULL, _IONBF, 0);
+    if (argc != 2) return 2;
+    if (!strcmp(argv[1], "--watch")) {
+        for (unsigned sample = 0; sample < 5; sample++) {
+            usleep(5000000);
+            DIR *processes = opendir("/proc");
+            if (!processes) return 3;
+            struct dirent *process;
+            while ((process = readdir(processes))) {
+                if (process->d_name[0] < '0' || process->d_name[0] > '9') continue;
+                char path[128];
+                snprintf(path, sizeof path, "/proc/%s/task", process->d_name);
+                DIR *tasks = opendir(path);
+                if (!tasks) continue;
+                struct dirent *task;
+                while ((task = readdir(tasks))) {
+                    if (task->d_name[0] < '0' || task->d_name[0] > '9') continue;
+                    snprintf(path, sizeof path, "/proc/%s/task/%s/comm", process->d_name, task->d_name);
+                    int f = open(path, O_RDONLY);
+                    char comm[32] = {0};
+                    if (f < 0) continue;
+                    ssize_t n = read(f, comm, sizeof comm - 1);
+                    close(f);
+                    if (n <= 0) continue;
+                    if (comm[n - 1] == '\n') comm[n - 1] = 0;
+                    if (strcmp(comm, "AppFw") && strcmp(comm, "SeqQueueCommon") &&
+                        strcmp(comm, "SeqQueueDispSwi") && strncmp(comm, "SeqThreadPool", 13)) continue;
+                    char *end;
+                    unsigned long tid = firmware_strtoul(task->d_name, &end, 10);
+                    if (*end || !tid || tid > 0x7fffffffUL) continue;
+                    printf("THREAD_INSPECT_TARGET sample=%u name=%s tid=%lu\n", sample, comm, tid);
+                    int rc = inspect((pid_t)tid);
+                    if (rc == 6) { closedir(tasks); closedir(processes); return rc; }
+                }
+                closedir(tasks);
+            }
+            closedir(processes);
+        }
+        return 0;
+    }
+    char *end;
+    unsigned long parsed = firmware_strtoul(argv[1], &end, 10);
+    if (*end || parsed < 1 || parsed > 0x7fffffffUL) return 2;
+    return inspect((pid_t)parsed);
 }
 extern int __libc_start_main(int (*)(int, char **), int, char **,
                             void (*)(void), void (*)(void), void (*)(void), void *);

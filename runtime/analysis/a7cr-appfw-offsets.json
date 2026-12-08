@@ -64,13 +64,13 @@
   "confidence": "measured"
  },
  "dispatch_base": {
-  "va": 58253096,
-  "va_hex": "0x58dbf28",
-  "file_offset": 58236712,
-  "file_offset_hex": "0x58cbf28",
+  "va": 58253080,
+  "va_hex": "0x58dbf18",
+  "file_offset": 58236696,
+  "file_offset_hex": "0x58cbf18",
   "section": ".data.rel.ro",
-  "evidence": "Derived: slot 0 sits at base+0x10, the layout verified on A7M4 (0x584e098/0x584e0a8) and matching the A7C2 pair 0x58dbf28/0x58dbf38 quoted in the A7M4 report. Table header bytes at 0x58dbf28 not dumped.",
-  "confidence": "derived"
+  "evidence": "GOT 0x5b9d240 targets 0x58dbf18; the create_screen relocation at 0x58dbf38 is +0x20 from this base. Verified by boot-gate-appfw.md; the earlier M4-derived +0x10 assumption was wrong.",
+  "confidence": "measured"
  },
  "appconfig_string": {
   "va": 57662896,
@@ -104,10 +104,9 @@
   },
   "conclusion": "A7CR and A7M4 appFw are independent builds; layouts are reordered. No A7M4 offset may be translated by a constant delta. A7CR dispatch slot at 0x58dbf38 vs A7M4 0x584e0a8 is a direct counterexample."
  },
+ "runtime_validation": "start.sh ui, ui-trace-20261209-011030: original shooting UI, MENU and DOWN navigation; see validation/evidence/ui/verified.json",
  "open_items": [
-  "entry_thread unknown (see that key)",
-  "dispatch_base is derived; header bytes and slot count not verified",
-  "create_screen runtime invocation not dynamically verified; these are static addresses only",
+  "entry_thread unknown (not needed by the original bootin/im startup path)",
   "a7cr_appfw_xref.py ADRP decoding is faulty and must be fixed before its zero-result is trusted"
  ]
 }

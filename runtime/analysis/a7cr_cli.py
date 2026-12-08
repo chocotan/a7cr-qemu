@@ -2,6 +2,7 @@
 """Command line entry point for the ILCE-7CR QEMU runtime."""
 import argparse
 import json
+import os
 import shutil
 import sys
 import time
@@ -102,6 +103,20 @@ def cmd_app(args):
     print('EVIDENCE ' + str(run_dir / 'evidence.json'))
 
 
+def cmd_ui(args):
+    need_prepared()
+    package = args.bodydata or default_bodydata()
+    if package is None:
+        raise SystemExit('original BODYDATA package missing; pass --bodydata')
+    script = KIT / 'experimental/run-ui-trace.py'
+    os.execv(sys.executable, [sys.executable, str(script), '--bodydata', str(package),
+                             '--seed-power', '--skip-setup', '--hdmi-observer',
+                             '--updater-close', '--capid-storage', '--sa-address',
+                             '--dmm-storage', '--firmware-identity', '--display-model',
+                             '--audio-model', '--seconds', str(args.seconds),
+                             '--frame-every', '1', '--keys', args.keys])
+
+
 def cmd_status(args):
     manifest = a7cr_import.ANALYSIS / 'native-assets.json'
     if not manifest.is_file():
@@ -139,6 +154,13 @@ def main():
                    help='draw the guest console in QEMU\'s text console so screendump shows it')
     p.add_argument('--display', default='', help='override the QEMU display backend')
     p.set_defaults(func=cmd_app)
+
+    p = sub.add_parser('ui', help='boot the original shooting UI, open MENU and save native frames')
+    p.add_argument('--seconds', type=int, default=40)
+    p.add_argument('--bodydata', type=Path)
+    p.add_argument('--keys', default='ENTER@15,MENU@22,DOWN@27',
+                   help='native key taps, e.g. ENTER@15,MENU@22')
+    p.set_defaults(func=cmd_ui)
 
     p = sub.add_parser('status', help='show the imported runtime identity')
     p.set_defaults(func=cmd_status)
