@@ -339,6 +339,14 @@ static int osal_snd_msg_impl(unsigned id, void *message)
     if (id == 0x92840747u && message && size_next && size_next(message) >= 4 &&
         source_next && allocate_next && set_source_next && send_next && free_next) {
         const unsigned short *head = message;
+        {
+            static unsigned seen[8];
+            unsigned cmd = head[1] & 0xff;
+            if ((cmd & 7) == (cmd & 7) && seen[cmd & 7] < 1) {
+                seen[cmd & 7]++;
+                record("BB_ENTER", id, message, size_next(message), __builtin_return_address(0));
+            }
+        }
         unsigned size = size_next(message);
         unsigned source = source_next(message);
         if (head[0] == 0x200du && head[1] == 0x14eu) {
@@ -474,6 +482,16 @@ static int osal_snd_msg_impl(unsigned id, void *message)
             record("BB_HDMI_PARAM_FAIL", id, message, rc, __builtin_return_address(0));
             return rc;
         }
+        /* Last resort for any 0x200d command this model does not know: accept and
+           drop so the caller's send succeeds (a failed send aborts the worker at
+           bb_ipsx:906). Logged as virtual; the waiter will block, which is visible
+           in the RECV_WAIT log instead of a crash. */
+        if (head[0] == 0x200du && source && (source >> 28) == 8) {
+            static unsigned unhandled;
+            if (unhandled++ < 64) record("BB_UNHANDLED_VIRTUAL", id, message, 0, __builtin_return_address(0));
+            free_next(id, message);
+            return 0;
+        }
         /* Fallback for BB/display requests this model does not otherwise serve
            (measured A7CR: 200d/142, /15a, /145, /165, /33f, /330). The senders block
            on their own source queue and nothing on QEMU ever answers, so the cold-boot
@@ -482,6 +500,16 @@ static int osal_snd_msg_impl(unsigned id, void *message)
         /* Opt-in only: a generic echo advances the boot but then trips reply
            validation (measured bb_ipsx:906 ASSERT_FRAME 0x34e5c60), so the default
            profile does not invent completions. */
+        /* Unknown BB/display commands: consuming without a reply keeps the sender
+           waiting instead of aborting the whole worker (a failed send asserts at
+           bb_ipsx:906). --bb-echo additionally invents a completion, which the app
+           may later reject; both paths are logged as virtual. */
+        if (!getenv("A7CR_BB_ECHO") && head[0] == 0x200du && source && (source >> 28) == 8) {
+            static unsigned dropped;
+            if (dropped++ < 64) record("BB_DROPPED_VIRTUAL", id, message, 0, __builtin_return_address(0));
+            free_next(id, message);
+            return 0;
+        }
         if (getenv("A7CR_BB_ECHO") && head[0] == 0x200du && source && (source >> 28) == 8 && size >= 4) {
             static unsigned echo_count;
             if (echo_count < 64) {
@@ -519,6 +547,42 @@ static int osal_snd_msg_impl(unsigned id, void *message)
         /* A7C2-verified: the 0x2500/0x102 (premium photo) and 0x2500/0x109 (HDMI pin)
            completions are served directly; refusing them is fatal for the BB wrapper
            (measured A7CR: HDMI_NO_OBSERVER -1020 -> assert at bb_ipsx:906). */
+        /* The 0x2500 HDMI family is sent to this SID as well (measured
+           2500/0101 {…,06,05}: the HDMI format parameter). Route it through the
+           verified display model before the photo/pin special cases. */
+        if (h[0] == 0x2500u && source && (source >> 28) == 8) {
+            unsigned char wire[24];
+            unsigned reply_size = 0;
+            struct a7cr_display_state staged = display_state;
+            int rc;
+            pthread_mutex_lock(&hdmi_mutex);
+            rc = a7cr_display_reply(&staged, message, size_next(message), wire, &reply_size);
+            pthread_mutex_unlock(&hdmi_mutex);
+            if (!rc && reply_size) {
+                void *reply = NULL;
+                rc = allocate_next(source, &reply, reply_size, 1);
+                if (!rc && reply) {
+                    memcpy(reply, wire, reply_size);
+                    set_source_next(reply, id);
+                    rc = send_next(source, reply);
+                    if (!rc) {
+                        display_state = staged;
+                        record("HDMI_PIN_DISPLAY_REPLY", id, message, 0, __builtin_return_address(0));
+                        free_next(id, message);
+                        return 0;
+                    }
+                    free_next(source, reply);
+                }
+                record("HDMI_PIN_DISPLAY_FAIL", id, message, rc, __builtin_return_address(0));
+                return rc;
+            }
+            if (!rc) {
+                display_state = staged;
+                record("HDMI_PIN_DISPLAY_CONSUMED", id, message, 0, __builtin_return_address(0));
+                free_next(id, message);
+                return 0;
+            }
+        }
         if (h[0] == 0x2500u && (h[1] == 0x102u || h[1] == 0x109u) &&
             source && (source >> 28) == 8) {
             unsigned char wire[12];

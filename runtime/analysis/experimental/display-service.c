@@ -34,7 +34,7 @@ int a7cr_display_reply(struct a7cr_display_state *state, const void *request,
     }
     if (half(in) == 0x2500 && command == 0x101 && size == 16 && half(in + 6) == 1 &&
         !in[8] && !in[9] && !in[10] && !in[11] && in[12] == 6 &&
-        !in[13] && !in[14] && !in[15]) {
+        in[13] <= 15 && !in[14] && !in[15]) {
         memcpy(state->hdmi_format,in+8,sizeof state->hdmi_format); state->hdmi_format_updates++;
         memset(out,0,12);out[1]=0x25;out[2]=1;out[3]=0x81;out[4]=12;out[6]=1;
         *reply_size=12;return 0;
@@ -91,6 +91,24 @@ int a7cr_display_reply(struct a7cr_display_state *state, const void *request,
         state->plane_updates++;
         *reply_size = 12;
         memset(out, 0, 12);
+    /* A7CR 2.01 uses its own command numbers for the same families (measured
+       REMOTE_SEND to 0x92840747): 0x142/0x15a are the 10-byte OSD-flag shape,
+       0x165 is the 10-byte monitor-size shape with value 2, 0x145 is the 24-byte
+       event/bind shape. Structure is validated exactly like the A7M4 twins; the
+       values are recorded, and only shapes whose A7M4 twin replied get a reply. */
+    } else if ((command == 0x142 || command == 0x15a) &&
+               size == 10 && in[8] <= 7 && !in[9]) {
+        state->osd_flags[0] = in[8]; state->osd_updates++;
+        *reply_size = 0; return 0;
+    } else if (command == 0x165 && size == 10 && in[8] <= 4 && !in[9]) {
+        state->monitor_size = in[8]; state->monitor_updates++;
+        *reply_size = 12; memset(out, 0, 12); return 0;
+    } else if (command == 0x145 && size == 24 && in[8] <= 1 && !in[9] &&
+               !half(in + 20) && !half(in + 22)) {
+        memcpy(state->event_settings, in + 8, sizeof state->event_settings);
+        state->event_queue = (unsigned)in[16] | (unsigned)in[17] << 8 |
+                             (unsigned)in[18] << 16 | (unsigned)in[19] << 24;
+        *reply_size = 0; return 0;
     } else if (command == 0x160 && size == 10 && in[8] <= 4 && !in[9]) {
         state->monitor_lut = in[8]; state->lut_updates++;
         *reply_size = 12;
