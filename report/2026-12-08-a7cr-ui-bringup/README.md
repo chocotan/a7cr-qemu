@@ -69,6 +69,28 @@ send_no_wait_i`。`osal_snd_msg` / `osal_snd_sync_direct` / `osal_stat_msgq` 上
 3. `0x308` 只是启动屏（`scr0039_boot`）；拍摄主屏 id 仍需从 `open_screen(cur,next,prev)`
    的寄存器实参取，不能按立即数猜。
 
+
+### 已排除：CP 时间服务不是本轮断言的原因
+
+`libInfraOptionInstall` 会向 `0x90280964`（Darwin CP 时间服务）同步请求，QEMU 没有该
+SID，`ui-trace.so` 按 A7M4/A7C2 已验证做法**如实返回 -1020**，让固件走自己的
+`read_from_backup` 退化路径（A7C2 注释：报真实错误才会让 option installer 到
+`ready=1`，否则线程永久停在 `osal_rcv_msg_tmo(-1)`，最终拖垮
+`sequence_boot::run_i`）。日志里 `SND_RESULT_NONZERO … id=0x90280964 rc=-1020`
+就是这条良性路径，不是缺陷。
+
+### 本轮唯一可复现的失败点
+
+`bb_ipsx:949 send_no_wait_i` 断言发生在 `200d/16a` 显示信息回复之后；`osal_snd_msg`
+的包装日志（`SND_RESULT_NONZERO`）显示该断言**不对应任何返回非零的发送**，说明它
+检查的是发送前的前置条件（例如目标队列 owner/描述符），下一次迭代应从
+`send_no_wait_i` 的反汇编取该条件的字段。
+
+## 发布
+
+本包已发布到 <https://github.com/chocotan/a7cr-qemu>（公开仓库，`master`）。
+发布内容不含 Sony 固件、解密镜像、rootfs/cpio、QEMU 构建产物或运行日志。
+
 ## 复现
 
 ```bash
