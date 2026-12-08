@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import io
 import json
+import os
 import re
 import shutil
 import struct
@@ -70,10 +71,15 @@ def main():
     parser.add_argument('--display-model', action='store_true')
     parser.add_argument('--keys', default='',
                         help='comma-separated code@second taps through the original input queue')
+    parser.add_argument('--smp', type=int, default=2, help='guest vCPUs (more keeps the console shell scheduled)')
     parser.add_argument('--frame-every', type=float, default=5.0, metavar='SECONDS',
                         help='sample the original framebuffer at this wall interval (0 disables)')
     parser.add_argument('--menu-wall', type=float, default=None, metavar='SECONDS',
                         help='tap the MENU key this many wall seconds after the session starts; the console shell stays interactive')
+    parser.add_argument('--probe-setup', action='store_true',
+                        help='read the original Backup first-setup fields (read-only probe)')
+    parser.add_argument('--menu-after-screen', action='store_true',
+                        help='tap MENU from inside the app right after create_screen(0x308)')
     parser.add_argument('--bb-echo', action='store_true',
                         help='answer unmodelled 0x200d BB requests with a virtual echo (diagnostic, trips reply validation)')
     parser.add_argument('--bb-ready', action='store_true',
@@ -151,6 +157,13 @@ def main():
                                 str(root / 'lib/libc-2.25.so'), str(root / 'lib/ld-2.25.so'),
                                 '-Wl,--dynamic-linker=/lib/ld-linux-aarch64.so.1',
                                 '-o', str(sim / source)], check=True)
+        if args.probe_setup:
+            subprocess.run(['clang', '--target=aarch64-linux-gnu', '-std=gnu11',
+                            '-fuse-ld=lld', '-nostdlib', '-O2', '-mno-outline-atomics',
+                            str(HERE / 'probe-setup-fields.c'), str(root / 'usr/lib/libbackup.so'),
+                            str(root / 'lib/libc-2.25.so'), str(root / 'lib/ld-2.25.so'),
+                            '-Wl,--dynamic-linker=/lib/ld-linux-aarch64.so.1',
+                            '-o', str(sim / 'probe-setup-fields')], check=True)
         osd_test = run / 'osd-content-selftest'
         subprocess.run(['cc', '-Wall', '-Wextra', '-Werror',
                         str(HERE / 'test-headless-osd.c'), '-o', str(osd_test)], check=True)
@@ -251,6 +264,8 @@ def main():
             if args.seed_power and command.startswith('insmod /usr/kmod/upm.ko'):
                 script.append('/simulation/seed-power-on 1 || exit $?')
             script.append(command)
+            if args.probe_setup and command.startswith('insmod /usr/kmod/udate.ko'):
+                script.append('/simulation/probe-setup-fields; echo PROBE_RC=$?')
             if args.skip_setup and command.startswith('insmod /usr/kmod/udate.ko'):
                 script += ['/simulation/seed-date-clock || exit $?',
                            '/simulation/seed-setup-complete || exit $?']
@@ -270,6 +285,12 @@ def main():
             script.append('export A7CR_BB_READY=1')
         if args.bb_echo:
             script.append('export A7CR_BB_ECHO=1')
+        if args.menu_after_screen:
+            script.append('export A7CR_MENU_AFTER_SCREEN=1')
+            script.append('echo A7CR_MENU_FLAG=$A7CR_MENU_AFTER_SCREEN')
+        key_queue = os.environ.get('A7CR_KEY_QUEUE')
+        if key_queue:
+            script.append('export A7CR_KEY_QUEUE=%s' % key_queue)
         if args.updater_close:
             script.append('export A7CR_UPDATER_CLOSE=1')
         if args.capid_storage:
@@ -301,18 +322,24 @@ def main():
             key_plan.append(('0x1ab', float(args.inject_menu)))
         if key_plan:
             key_plan.sort(key=lambda pair: pair[1])
+            key_queue = os.environ.get('A7CR_KEY_QUEUE', '0x5503e0')
             script.append('(')
+            script.append('  echo A7CR_KEY_PLAN_START queue=%s' % key_queue)
             previous = 0.0
             for code, at in key_plan:
                 script.append('  sleep %g' % max(0.0, at - previous))
-                script.append('  /simulation/inject-key --app 0x5503e0 0x5503e0 %s 0 1 0 1' % code)
+                script.append('  /simulation/inject-key --app %s %s %s 0 1 0 1' % (key_queue, key_queue, code))
                 script.append('  sleep 1')
-                script.append('  /simulation/inject-key --app 0x5503e0 0x5503e0 %s 0 0 0 1' % code)
+                script.append('  /simulation/inject-key --app %s %s %s 0 0 0 1' % (key_queue, key_queue, code))
+                script.append('  echo A7CR_KEY_TAP_DONE %s rc=$?' % code)
                 previous = at + 1
             script.append(') &')
         script += ['echo A7CR_TRACE_SETUP_COMPLETE',
                    "/usr/bin/bootin.elf 'target=qemu ' dmode=3 &",
-                   'echo A7CR_CONSOLE_SHELL_READY', 'exec /bin/sh']
+                   'echo A7CR_CONSOLE_SHELL_READY']
+        # Let the package's own init reach its final `exec /bin/sh </dev/ttyAMA0`:
+        # that is the path proven to accept host-typed commands (a7cr.run is set,
+        # so the session block still ran).
         (sim / 'session.sh').write_text('\n'.join(script) + '\n')
         build_cpio(root, cpio)
         metadata = {'package_identity': {key: identity[key] for key in
@@ -335,7 +362,7 @@ def main():
         (run / 'config.json').write_text(json.dumps(metadata, indent=2) + '\n')
         print('RUN ' + str(run), flush=True)
         with Guest(run, cpio, kernel=baseline / 'system/vmlinux.bin',
-                   kalimba=baseline / 'seed-setting/kemco.txt', smp=2,
+                   kalimba=baseline / 'seed-setting/kemco.txt', smp=args.smp,
                    extra_cmdline='a7cr.run=1 a7cr.ui-trace=1 memrsv=0x00160000@0x41c000000:uc' +
                    (' memrsv=0x00005000@0x41c200000:uc' if args.capid_storage else '') +
                    (' fullsystem.sound-owner=1 memrsv=0x00020000@0x41d000000:uc' if args.display_model else '')) as guest:
@@ -347,6 +374,9 @@ def main():
                         break
                     time.sleep(0.5)
                 time.sleep(args.menu_wall)
+                guest.proc.stdin.write(b'echo A7CR_HOST_WRITE_OK\n')
+                guest.proc.stdin.flush()
+                time.sleep(0.5)
                 for status in (1, 0):
                     guest.proc.stdin.write(
                         ('/simulation/inject-key --app 0x5503e0 0x5503e0 0x1ab 0 %d 0 1\n' % status).encode())

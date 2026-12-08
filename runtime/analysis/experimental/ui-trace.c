@@ -88,6 +88,8 @@ static void setup(void)
     if (!set_source_next) set_source_next = dlsym(RTLD_NEXT, "osal_set_msg_src");
 }
 
+static void inject_menu_now(void);
+static int menu_after_screen;
 static void observe_create(void *a, void *b, void *c, void *d, void *e, void *f, void *g, void *h)
 {
     /* The dispatch slot can be re-read/copied by the app; if our own wrapper ended up
@@ -104,6 +106,38 @@ static void observe_create(void *a, void *b, void *c, void *d, void *e, void *f,
     record("CREATE_SCREEN_ENTER", (unsigned)(uintptr_t)b, NULL, (long)(uintptr_t)c, __builtin_return_address(0));
     fn(a, b, c, d, e, f, g, h);
     record("CREATE_SCREEN_RETURN", (unsigned)(uintptr_t)b, NULL, 0, __builtin_return_address(0));
+    if (menu_after_screen && (unsigned)(uintptr_t)b == 0x308u)
+        inject_menu_now();
+}
+
+/* Inject the MENU tap from inside the app at the moment a screen exists: guest
+   sleeps and host stdio writes are both unreliable here, and the queue the app
+   really reads is its own I-InputEvent mailbox (0x7ae0xx), not 0x5503e0. */
+static void inject_menu_now(void)
+{
+    static int done;
+    if (done) return;
+    if (!allocate_next || !send_next || !set_source_next || !free_next) {
+        record("KEY_INJECT_PENDING", 0, NULL, (long)(uintptr_t)allocate_next, __builtin_return_address(0));
+        return;
+    }
+    done = 1;
+    const char *env = getenv("A7CR_KEY_QUEUE");
+    unsigned queue = env ? (unsigned)strtoul(env, 0, 0) : 0x7ae094u;
+    for (int status = 1; status >= 0; status--) {
+        void *msg = NULL;
+        if (allocate_next(queue, &msg, 32, 1) || !msg) {
+            record("KEY_INJECT_ALLOC_FAIL", queue, NULL, -1, __builtin_return_address(0));
+            return;
+        }
+        unsigned *w = msg;
+        for (int i = 0; i < 8; i++) w[i] = 0;
+        w[0] = 0x1ab; w[1] = 0; w[2] = (unsigned)status; w[4] = 0; w[6] = 1;
+        set_source_next(msg, queue);
+        int rc = send_next(queue, msg);
+        record("KEY_INJECT_APP", queue, msg, rc, __builtin_return_address(0));
+        if (rc) free_next(queue, msg);
+    }
 }
 
 static void arm(void)
@@ -129,6 +163,15 @@ static void arm(void)
     *slot = (uintptr_t)observe_create;
     app_base = base;
     record("SCREEN_ARMED", 0, NULL, *slot, symbol);
+    {
+        static int env_logged;
+        if (!env_logged++) {
+            const char *flag = getenv("A7CR_MENU_AFTER_SCREEN");
+            menu_after_screen = flag && flag[0] == '1';
+            record("ENV_MENU_FLAG", flag ? 1u : 0u, NULL, flag ? (long)strlen(flag) : -1,
+                   __builtin_return_address(0));
+        }
+    }
     char text[400];
     int n = snprintf(text, sizeof text, "UI_TRACE CONFIG base=%#lx config=%.255s\n", (unsigned long)base, (char *)(base + 0x370cdb0UL));
     if (n > 0 && n < (int)sizeof text && fd >= 0) (void)!write(fd, text, n);
