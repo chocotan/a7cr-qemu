@@ -132,6 +132,21 @@ CP 侧的应答。
    （实测 87182 次 `CREATE_SCREEN_ENTER`）；现在保存原始函数指针，检测到
    “create_next == 自己的包装” 时改调原始实现并记 `CREATE_RECURSION_GUARD`。
 
+
+### 剩余阻塞的规模评估（2026-12-09 凌晨）
+
+原线程向 CP 成像队列 `0x90030001` 发的 12B 报文与 A7C2 的
+`FCAM_STARTUP_CONTROL_CMD_SETTINGS` 完全同形（`source=0x80020002`、
+`destination=0x90030001`、12 B、首两个字节即 command），24B 的同理对应
+`CMD_MODE`。A7C2 对这类请求的应答不是小 ack，而是一份带
+**config 代际、VDF 前后代际、config40 FNV、实例 nonce** 的状态结构
+（`functional-camera-bridge.c: startup_control_reply_valid`），并依赖
+`functional-camera-bridge/capture/face-*` 整套状态机。
+
+结论：**通用回声一定被拒**（实测在 `bb_ipsx:906` 断言），要过去必须按
+A7CR 自己的字段重定位并移植这套 CP 状态机，属多日量级的移植，不是一次
+参数微调。已完成的部分（启动链、建屏、显示服务、按键通道、探针）是它的前置。
+
 ## 复现
 
 ```bash
