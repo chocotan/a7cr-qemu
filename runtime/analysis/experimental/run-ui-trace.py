@@ -74,6 +74,8 @@ def main():
                         help='sample the original framebuffer at this wall interval (0 disables)')
     parser.add_argument('--menu-wall', type=float, default=None, metavar='SECONDS',
                         help='tap the MENU key this many wall seconds after the session starts; the console shell stays interactive')
+    parser.add_argument('--bb-echo', action='store_true',
+                        help='answer unmodelled 0x200d BB requests with a virtual echo (diagnostic, trips reply validation)')
     parser.add_argument('--bb-ready', action='store_true',
                         help='fulfil the BB output-ready event when the app waits on the dispatcher')
     parser.add_argument('--seq-event', action='store_true',
@@ -266,6 +268,8 @@ def main():
             script.append('export A7CR_SEQ_EVENT=1')
         if args.bb_ready:
             script.append('export A7CR_BB_READY=1')
+        if args.bb_echo:
+            script.append('export A7CR_BB_ECHO=1')
         if args.updater_close:
             script.append('export A7CR_UPDATER_CLOSE=1')
         if args.capid_storage:

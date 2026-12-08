@@ -408,7 +408,10 @@ static int osal_snd_msg_impl(unsigned id, void *message)
            on their own source queue and nothing on QEMU ever answers, so the cold-boot
            step never returns. A7C2 solves the same class with a virtual echo endpoint;
            this echo is marked VIRTUAL and must not be read as hardware behaviour. */
-        if (head[0] == 0x200du && source && (source >> 28) == 8 && size >= 4) {
+        /* Opt-in only: a generic echo advances the boot but then trips reply
+           validation (measured bb_ipsx:906 ASSERT_FRAME 0x34e5c60), so the default
+           profile does not invent completions. */
+        if (getenv("A7CR_BB_ECHO") && head[0] == 0x200du && source && (source >> 28) == 8 && size >= 4) {
             static unsigned echo_count;
             if (echo_count < 64) {
                 unsigned char wire[12];

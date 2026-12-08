@@ -113,10 +113,16 @@ rc=-1024 由 `ui-trace.so` 的 `SND_RESULT_NONZERO` 全量记录抓到，是定�
 每个都从自己的 `0x81cf61xx` 源队列等完成；QEMU 里没有接收者（内核
 `No snd_msg registered` 直接丢弃且返回 0，所以不会断言，只是永久阻塞）。
 
-处理：对这些未建模请求做 **显式标记的虚拟完成**（`BB_ECHO_REPLY_VIRTUAL`）：
+处理：对这些未建模请求做 **显式标记、默认关闭的虚拟完成**（`--bb-echo` /
+`BB_ECHO_REPLY_VIRTUAL`）：
 回 12B `{200d, cmd|0x1000, 12, flags, status=0}`，并在报告里明确它不是硬件行为、
 只是让原线程的等待返回的替代输出。A7C2 对同类阻塞用的是同一个思路（虚拟
 pipeline endpoint + 回声）。
+
+实测：打开回声后原线程会继续推进，但随后在 `bb_ipsx:906` 的
+`send_and_wait_cmp_i` 里对**回复内容**做校验并断言（`ASSERT_FRAME 0x34e5c60`），
+所以通用回声只能当诊断手段，不能作为默认模型——下一步需要按命令逐个实现
+CP 侧的应答。
 
 同时修掉两个 harness 自身缺陷：
 
