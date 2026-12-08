@@ -147,6 +147,32 @@ CP 侧的应答。
 A7CR 自己的字段重定位并移植这套 CP 状态机，属多日量级的移植，不是一次
 参数微调。已完成的部分（启动链、建屏、显示服务、按键通道、探针）是它的前置。
 
+
+### 输入通道与首设字段（2026-12-09 凌晨实测）
+
+- A7CR 的按键不是走 A7C2 的 `0x5503e0`：`I-InputEvent` 三个线程分别在
+  **`0x7ae090 / 0x7ae092 / 0x7ae094`** 上 `osal_rcv_msg_tmo`，且日志里能看到它们
+  真实收到 32B 事件。`inject-key` 已支持指定队列（`A7CR_KEY_QUEUE`，app 模式只要求
+  `src==queue`），实测 `KEY_INJECT_APP id=0x7ae094 size=32 words=000001ab,... rc=0`。
+- 在 `create_screen(0x308)` 返回时由 `ui-trace.so` 内部直接发 MENU（press+release），
+  不再依赖 guest `sleep`（时基失真）或主机写串口（guest 不回显）。
+- 期间修掉两个 harness 缺陷：
+  1. 应用会在建屏后重写 `environ`，`getenv` 必须**在加载时（constructor）缓存**；
+  2. `strtoul` 被主机 glibc 头重定向到 `__isoc23_strtoul`，guest glibc 2.25 没有该符号
+     → `im.elf` 在注入点直接 `symbol lookup error` 退出；改为本地十六进制解析。
+- A7CR 首设字段（`probe-setup-fields` 只读实测）：`0x02cf0014` size=1 值 1、
+  `0x01070140` size=1 值 1、`0x2cf1701` 不可读（A7M4 的触摸引导字段在 A7CR 上不存在）。
+  `seed-setup-complete` 已改为“存在才写、缺失跳过”，写入 0/0 并读回成功
+  （`SETUP_COMPLETED_READBACK_OK`）；A7M4 的验收条件（0x355 出现、0x12e 不出现）
+  不适用于 A7CR，运行器只记录 `SETUP_BYPASS_UNPROVEN`。
+
+### 仍然没有可见画面
+
+即便首设字段写入成功、MENU 也真实送进了输入队列，原厂应用在建出 `0x308` 后
+仍然只发一次全屏清屏（`GPE_MIN FILL` 614400B 全零）+ `FLUSH`，没有一次
+`GPE_MIN COPY`，采样帧全零。说明应用还没进入“绘制界面内容”的阶段，MENU 也就
+没有可作用的界面。要跨过去仍是 **CP/显示状态机**（见上节评估），不是输入或首设问题。
+
 ## 复现
 
 ```bash

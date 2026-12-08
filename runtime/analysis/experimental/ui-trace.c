@@ -90,6 +90,13 @@ static void setup(void)
 
 static void inject_menu_now(void);
 static int menu_after_screen;
+/* Cache the flag at load time: the app can clear or rewrite environ before the
+   first create_screen, and arm() may run after that screen was built. */
+__attribute__((constructor)) static void cache_flags(void)
+{
+    const char *flag = getenv("A7CR_MENU_AFTER_SCREEN");
+    menu_after_screen = flag && flag[0] == '1';
+}
 static void observe_create(void *a, void *b, void *c, void *d, void *e, void *f, void *g, void *h)
 {
     /* The dispatch slot can be re-read/copied by the app; if our own wrapper ended up
@@ -106,6 +113,8 @@ static void observe_create(void *a, void *b, void *c, void *d, void *e, void *f,
     record("CREATE_SCREEN_ENTER", (unsigned)(uintptr_t)b, NULL, (long)(uintptr_t)c, __builtin_return_address(0));
     fn(a, b, c, d, e, f, g, h);
     record("CREATE_SCREEN_RETURN", (unsigned)(uintptr_t)b, NULL, 0, __builtin_return_address(0));
+    record("CREATE_WRAPPER_TAIL", (unsigned)(uintptr_t)b, NULL, menu_after_screen,
+           __builtin_return_address(0));
     if (menu_after_screen && (unsigned)(uintptr_t)b == 0x308u)
         inject_menu_now();
 }
@@ -116,14 +125,33 @@ static void observe_create(void *a, void *b, void *c, void *d, void *e, void *f,
 static void inject_menu_now(void)
 {
     static int done;
+    record("KEY_INJECT_ENTER", 0, NULL, done, __builtin_return_address(0));
     if (done) return;
     if (!allocate_next || !send_next || !set_source_next || !free_next) {
         record("KEY_INJECT_PENDING", 0, NULL, (long)(uintptr_t)allocate_next, __builtin_return_address(0));
         return;
     }
     done = 1;
+    /* Parse the queue locally: the host's glibc headers redirect strtoul to
+       __isoc23_strtoul, which the guest's glibc 2.25 does not provide (measured:
+       "symbol lookup error: undefined symbol: __isoc23_strtoul" right here). */
     const char *env = getenv("A7CR_KEY_QUEUE");
-    unsigned queue = env ? (unsigned)strtoul(env, 0, 0) : 0x7ae094u;
+    unsigned queue = 0x7ae094u;
+    if (env && *env) {
+        unsigned value = 0, digits = 0;
+        if (env[0] == '0' && (env[1] == 'x' || env[1] == 'X')) env += 2;
+        for (; *env; env++) {
+            unsigned digit;
+            char c = *env;
+            if (c >= '0' && c <= '9') digit = (unsigned)(c - '0');
+            else if (c >= 'a' && c <= 'f') digit = (unsigned)(c - 'a' + 10);
+            else if (c >= 'A' && c <= 'F') digit = (unsigned)(c - 'A' + 10);
+            else break;
+            value = (value << 4) | digit;
+            if (++digits > 8) break;
+        }
+        if (digits) queue = value;
+    }
     for (int status = 1; status >= 0; status--) {
         void *msg = NULL;
         if (allocate_next(queue, &msg, 32, 1) || !msg) {

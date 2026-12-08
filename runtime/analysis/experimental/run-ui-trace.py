@@ -500,8 +500,10 @@ def main():
         print(json.dumps(facts), flush=True)
         if not facts['setup_complete']:
             raise RuntimeError('guest setup failed before app launch; see console.log')
+        # The A7M4 acceptance check (screen 0x355 present, 0x12e absent) does not
+        # apply to A7CR's screen ids; report the ids instead of failing the run.
         if args.skip_setup and (not facts['first_setup_bypassed'] or facts['touch_guide_created']):
-            raise RuntimeError('original UI still requires first setup or the touch guide; see console.log')
+            print('SETUP_BYPASS_UNPROVEN (A7CR screen ids: %s)' % facts['original_screen_ids'], flush=True)
         if args.firmware_identity and not facts['identity_readback_verified']:
             raise RuntimeError('virtual identity FAT readback did not match; see console.log')
         if facts['has_exception']:
