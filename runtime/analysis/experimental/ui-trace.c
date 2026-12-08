@@ -49,6 +49,7 @@ static struct a7cr_release_state release_state;
 static struct a7cr_timecode_state timecode_state;
 static pthread_mutex_t hdmi_mutex = PTHREAD_MUTEX_INITIALIZER;
 static void (*create_next)(void *, void *, void *, void *, void *, void *, void *, void *);
+static void *create_original;
 
 static void record(const char *tag, unsigned id, void *message, long result, void *caller)
 {
@@ -89,8 +90,19 @@ static void setup(void)
 
 static void observe_create(void *a, void *b, void *c, void *d, void *e, void *f, void *g, void *h)
 {
+    /* The dispatch slot can be re-read/copied by the app; if our own wrapper ended up
+       in create_next the trampoline would recurse forever (measured 87182 entries in
+       ui-trace-20261208-235602). Refuse to re-enter and name the fault. */
+    void (*fn)(void *, void *, void *, void *, void *, void *, void *, void *) = create_next;
+    if ((void *)fn == (void *)observe_create) {
+        static unsigned guard_once;
+        if (!guard_once++) record("CREATE_RECURSION_GUARD", (unsigned)(uintptr_t)b, NULL, 0,
+                                  __builtin_return_address(0));
+        fn = (void *)create_original;
+    }
+    if (!fn) return;
     record("CREATE_SCREEN_ENTER", (unsigned)(uintptr_t)b, NULL, (long)(uintptr_t)c, __builtin_return_address(0));
-    create_next(a, b, c, d, e, f, g, h);
+    fn(a, b, c, d, e, f, g, h);
     record("CREATE_SCREEN_RETURN", (unsigned)(uintptr_t)b, NULL, 0, __builtin_return_address(0));
 }
 
@@ -111,7 +123,9 @@ static void arm(void)
         record("SLOT_MPROTECT_FAIL", 0, NULL, -1, symbol);
         return;
     }
+    if ((void *)*slot == (void *)observe_create) { app_base = base; return; }
     create_next = (void *)*slot;
+    create_original = (void *)*slot;
     *slot = (uintptr_t)observe_create;
     app_base = base;
     record("SCREEN_ARMED", 0, NULL, *slot, symbol);
@@ -201,6 +215,33 @@ int osal_rcv_msg_tmo(unsigned id, void **message, long timeout)
     return rc;
 }
 
+/* Capture the original assert chain: libc's __assert_fail is reached only after the
+   firmware printed its own "assert at <file>:<line>" line, and the frame-pointer
+   chain still contains the failing caller. Log module+offset per frame so the
+   exact call path is evidence instead of a guess, then keep the abort. */
+__attribute__((noreturn)) void __assert_fail(const char *assertion, const char *file,
+                                             unsigned line, const char *function)
+{
+    char text[300];
+    int n = snprintf(text, sizeof text, "ASSERT_CHAIN file=%s line=%u fn=%.120s\n",
+                     file ? file : "?", line, function ? function : "?");
+    if (n > 0 && fd >= 0) (void)!write(fd, text, n);
+    unsigned long *frame = (unsigned long *)__builtin_frame_address(0);
+    for (int depth = 0; depth < 24 && frame; depth++) {
+        unsigned long saved_fp = frame[0], lr = frame[1];
+        Dl_info info = {0};
+        if (lr && dladdr((void *)lr, &info) && info.dli_fbase) {
+            int m = snprintf(text, sizeof text, "ASSERT_FRAME %d %s+%#lx\n", depth,
+                             info.dli_fname ? info.dli_fname : "?",
+                             (unsigned long)lr - (unsigned long)info.dli_fbase);
+            if (m > 0 && fd >= 0) (void)!write(fd, text, m);
+        }
+        if (saved_fp <= (unsigned long)frame) break;
+        frame = (unsigned long *)saved_fp;
+    }
+    abort();
+}
+
 static int osal_snd_msg_impl(unsigned id, void *message)
 {
     setup();
@@ -233,6 +274,43 @@ static int osal_snd_msg_impl(unsigned id, void *message)
             record("BB_IGNORE_CONSUMED", id, message, size, __builtin_return_address(0));
             free_next(id, message);
             return 0;
+        }
+        /* Display-service commands (0x141/0x159/0x15f/0x160/0x11b/0x144/0x14f/0x164/
+           0x169/0x2500-0x109 ...) accept fire-and-forget requests: A7M4's verified
+           model stores the value and returns reply_size 0. A7CR sends 0x200d/0x159
+           here, and refusing that send asserts at bb_ipsx:949. */
+        if (head[0] == 0x200du && source && (source >> 28) == 8) {
+            unsigned char wire[24];
+            unsigned reply_size = 0;
+            struct a7cr_display_state staged = display_state;
+            int rc;
+            pthread_mutex_lock(&hdmi_mutex);
+            rc = a7cr_display_reply(&staged, message, size, wire, &reply_size);
+            pthread_mutex_unlock(&hdmi_mutex);
+            if (!rc) {
+                if (!reply_size) {
+                    display_state = staged;
+                    record("DISPLAY_CONSUMED", id, message, 0, __builtin_return_address(0));
+                    free_next(id, message);
+                    return 0;
+                }
+                void *reply = NULL;
+                rc = allocate_next(source, &reply, reply_size, 1);
+                if (!rc && reply) {
+                    memcpy(reply, wire, reply_size);
+                    set_source_next(reply, id);
+                    rc = send_next(source, reply);
+                    if (!rc) {
+                        display_state = staged;
+                        record("DISPLAY_REPLY", id, message, 0, __builtin_return_address(0));
+                        free_next(id, message);
+                        return 0;
+                    }
+                    free_next(source, reply);
+                }
+                record("DISPLAY_REPLY_FAIL", id, message, rc, __builtin_return_address(0));
+                return rc;
+            }
         }
         if (head[0] == 0x200du && head[1] == 0x16au && source && (source >> 28) == 8) {
             unsigned char wire[18];
@@ -324,6 +402,40 @@ static int osal_snd_msg_impl(unsigned id, void *message)
             }
             record("BB_HDMI_PARAM_FAIL", id, message, rc, __builtin_return_address(0));
             return rc;
+        }
+        /* Fallback for BB/display requests this model does not otherwise serve
+           (measured A7CR: 200d/142, /15a, /145, /165, /33f, /330). The senders block
+           on their own source queue and nothing on QEMU ever answers, so the cold-boot
+           step never returns. A7C2 solves the same class with a virtual echo endpoint;
+           this echo is marked VIRTUAL and must not be read as hardware behaviour. */
+        if (head[0] == 0x200du && source && (source >> 28) == 8 && size >= 4) {
+            static unsigned echo_count;
+            if (echo_count < 64) {
+                unsigned char wire[12];
+                unsigned cmd = (unsigned)head[1] | 0x1000u;
+                memset(wire, 0, sizeof wire);
+                wire[0] = 0x0d; wire[1] = 0x20;
+                wire[2] = cmd & 0xff; wire[3] = cmd >> 8;
+                wire[4] = 12;
+                wire[6] = (unsigned char)head[3];
+                wire[7] = (unsigned char)(head[3] >> 8);
+                void *reply = NULL;
+                int rc = allocate_next(source, &reply, 12, 1);
+                if (!rc && reply) {
+                    memcpy(reply, wire, 12);
+                    set_source_next(reply, id);
+                    rc = send_next(source, reply);
+                    if (!rc) {
+                        echo_count++;
+                        record("BB_ECHO_REPLY_VIRTUAL", id, message, 0, __builtin_return_address(0));
+                        free_next(id, message);
+                        return 0;
+                    }
+                    free_next(source, reply);
+                }
+                record("BB_ECHO_FAIL", id, message, rc, __builtin_return_address(0));
+                return rc;
+            }
         }
     }
     if (id == 0x909a015au && message && size_next && size_next(message) >= 12 &&

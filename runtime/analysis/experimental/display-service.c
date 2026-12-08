@@ -95,8 +95,12 @@ int a7cr_display_reply(struct a7cr_display_state *state, const void *request,
         state->monitor_lut = in[8]; state->lut_updates++;
         *reply_size = 12;
         memset(out, 0, 12);
+    /* A7M4's UI sent 0/1 here; A7CR 2.01 sends 7 for command 0x159 (measured
+       ui-trace-20261208-235233: {200d,0159,10,8001,07,00}). Treat the byte as a
+       3-bit OSD enable mask, keep every other structural field strict, and store
+       the raw value so the assumption stays visible. */
     } else if ((command == 0x141 || command == 0x159 || command == 0x15f) &&
-               size == 10 && in[8] <= 1 && !in[9]) {
+               size == 10 && in[8] <= 7 && !in[9]) {
         unsigned index = command == 0x141 ? 0 : command == 0x159 ? 1 : 2;
         state->osd_flags[index] = in[8]; state->osd_updates++;
         *reply_size = 0; return 0;

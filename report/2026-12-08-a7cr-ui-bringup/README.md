@@ -91,6 +91,41 @@ SID，`ui-trace.so` 按 A7M4/A7C2 已验证做法**如实返回 -1020**，让固
 本包已发布到 <https://github.com/chocotan/a7cr-qemu>（公开仓库，`master`）。
 发布内容不含 Sony 固件、解密镜像、rootfs/cpio、QEMU 构建产物或运行日志。
 
+
+### 0x200d 子命令的代际差异（ge）
+
+| 命令 | A7M4 观察值 | A7CR 2.01 实测 | 处理 |
+| --- | --- | --- | --- |
+| `200d/0x32f` | 0x32d | 0x32f（10B，flags 0x8001，枚举 0/1） | 两种都接受，回复 `132f` 且 +10 带 `0x58` 音频域标记（A7C2 已验证布局） |
+| `200d/0x159` | in[8] ∈ {0,1} | **in[8] = 7**（10B，flags 0x8001） | 按 3-bit OSD 使能掩码接受（A7M4 的 0/1 语义 + 实测 7），其余字段仍严格校验 |
+| `200d/0x16a` | 18B 显示几何 | 同（面板 640×480） | `display_info_reply` 18B 回复 |
+| `200d/0x14e` | 忽略回复 | 同 | 消费不回复 |
+
+`200d/0x159` 被拒时 `send_no_wait_i` 直接断言（`bb_ipsx:949`）；该 s end 的
+rc=-1024 由 `ui-trace.so` 的 `SND_RESULT_NONZERO` 全量记录抓到，是定位该门的
+直接证据。
+
+
+### 未建模的 BB 请求与虚拟应答（2026-12-08 深夜）
+
+修掉 `200d/0x159` 之后，原线程继续向 `0x92840747` 发一批本模型未覆盖的
+`200d` 请求（实测：`0x142`、`0x15a`、`0x145`(24B)、`0x165`、`0x33f`、`0x330`），
+每个都从自己的 `0x81cf61xx` 源队列等完成；QEMU 里没有接收者（内核
+`No snd_msg registered` 直接丢弃且返回 0，所以不会断言，只是永久阻塞）。
+
+处理：对这些未建模请求做 **显式标记的虚拟完成**（`BB_ECHO_REPLY_VIRTUAL`）：
+回 12B `{200d, cmd|0x1000, 12, flags, status=0}`，并在报告里明确它不是硬件行为、
+只是让原线程的等待返回的替代输出。A7C2 对同类阻塞用的是同一个思路（虚拟
+pipeline endpoint + 回声）。
+
+同时修掉两个 harness 自身缺陷：
+
+1. `ui-trace.so` 的 `prop_13d_reply` 未参与链接 → `im.elf` 报 `symbol lookup error`
+   直接退出；`hdmi-format-service.c` 已加入构建源列表。
+2. `create_screen` 蹦床在应用重新读取/复制分发表后会自我递归
+   （实测 87182 次 `CREATE_SCREEN_ENTER`）；现在保存原始函数指针，检测到
+   “create_next == 自己的包装” 时改调原始实现并记 `CREATE_RECURSION_GUARD`。
+
 ## 复现
 
 ```bash
