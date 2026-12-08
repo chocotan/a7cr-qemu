@@ -1,0 +1,112 @@
+{
+  "schema": "a7cr-boot-gate/1",
+  "generated": "2026-12-08",
+  "method": "read-only static: objdump -d full text + .rela.dyn R_AARCH64_RELATIVE + string VA lookup; no guest run, no firmware write, no /tmp",
+  "report": "report/2026-12-08-a7cr-ui-bringup/boot-gate-appfw.md",
+  "object": {
+    "path": "final/a7cr-qemu/runtime/analysis/menu-root/usr/lib/appFw.so",
+    "size": 99960744,
+    "sha256": "6848096ac8c0c736dd084ee813215c2937c055908c36660cf274ba7249db608e",
+    "pt_load0": "p_offset=0 p_vaddr=0 -> file_offset == VA for .text/.rodata/.rela.dyn",
+    "data_rel_ro_skew": "sh_addr 0x51b82a0 vs sh_offset 0x51a82a0 (+0x10000)"
+  },
+  "post_boot_step_va": {
+    "value": null,
+    "hex": "unknown",
+    "confidence": "unknown",
+    "evidence": [
+      "no candidate: the address the task brief gave (appFw+0x1decf64) is NOT a call site. Disassembly at 0x1decf58-0x1decf68: ldr x8,[x1,#16]; ldr w1,[x19,#72]; blr x8; (0x1decf64) mov x0,x19. 0x1decf64 is the return address of an indirect call through i_view vtable slot +0x10, followed by the next instruction, so it cannot be read as 'the caller of create_screen'.",
+      "grep -cE 'bl\\s+17cdbe0' over the full .text disassembly returns 0. 0x17cdbe0 is referenced ONLY through .rela.dyn (slot 0x58dbf38) and GOT 0x5b9d240 -> 0x58dbf18, i.e. virtual dispatch only. A bl-based upward walk to run_i / sequence_boot cannot succeed by construction.",
+      "the function containing that blr, 0x1dece20, is the presenter factory (create_presenter_prop): it switches on w22 in 0..4 via the byte jump table at 0x3ed8c58 (bytes 00 1a 1c 1e 1e, sxtb#2 relative to the adr at 0x1decf24 -> case targets 0x1decf24 / 0x1decf8c / 0x1decf94 / 0x1decf9c, cases 3 and 4 sharing 0x1decf9c), targeting sub-objects at +0xe20/+0xe40/+0xe60/+0xe80; every branch converges on 0x1decf28 bl 0x1ac58d8 (register a 0x1c-byte ds_screen_id group), and its assert branch prints 'assert at %s:%d' (0x3704d68) with 'cons/create_presenter_prop.h' (0x3d812fa) and 'scr0039_boot_presenter::scr0039_boot_presenter(...)' (0x3ee76a8). No branch receives or awaits a message: it only takes/releases a lock at 0x1ca5128/0x1ca5134 around 0x1fcfb74.",
+      "0x1dece20 itself has exactly one caller: 0x1ded054 bl 0x1dece20, inside the index-dispatch thunk 0x1ded034 which does adrp x6,0x7603000 + add #0x168 then ldr x19,[x6,w0,sxtw#3]. That is a screen-kind -> factory table lookup, not a boot sequence step."
+    ],
+    "not_found_reason": "sequence_boot/run_i reachability in A7CR must be walked through typeinfo 0x4c14c08 -> vtable in .data.rel.ro -> the slot holding sequence_boot::run (name string 0x4c1510e) -> blr sites inside it. That chain was not completed in this read-only pass."
+  },
+  "waited_queue": {
+    "value": null,
+    "id_hex": "unknown",
+    "confidence": "unknown",
+    "evidence": [
+      "no step function located (see post_boot_step_va), therefore no receive/wait call site exists to read a queue id from. No queue id is guessed.",
+      "A7C2 command numbers 0x2003/0x8201 are NOT carried over: the published A7CR/A7M4 comparison shows the .text 4 KiB block identity rate is 0.05% (4/8342) and the two independent anchors differ non-constantly (-0xa71c8 vs -0x9c93c), so A7C2/A7M4 constants are not transferable.",
+      "reusable A7CR-side index found, semantics unverified: the lock-release table at 0x58db370..0x58db420 holds 24 R_AARCH64_RELATIVE addends 0x4c03ad0..0x4c04?? (name strings 'sequence_set_release_lock_dummy_SeqQueueCommon', '..._SeqQueueStillCapture', '..._SeqQueueCreateOsdPng', '..._SeqQueueMedia', '..._SeqQueueAutoReview', ...). The function at 0x36ec7b0-0x36ec800 indexes it with `sub w21,w21,#4; cmp w21,#0x28; ldr x1,[x1,w21,sxtw#3]` and stores the result at [x0,#32] — usable as a per-sequence queue taxonomy once the step is known."
+    ]
+  },
+  "checked_fields": {
+    "value": null,
+    "confidence": "unknown",
+    "evidence": [
+      "no step function located, so no `ldr w?,[x?,#imm]` + `cmp`/`tbz` window exists to quote.",
+      "candidate field windows observed in the presenter factory but they are object state, not gate conditions: 0x1decdac ldr w1,[x0,#1616] / cmp w1,#0; 0x1decdc4 ldr w0,[x0,#1736] / cbnz; 0x1decdd8 bl 0x179849c / cmp w0,#1. These sit in 0x1decd64-0x1dece1c (a different function that tail-branches to 0x1decba8) and describe 'should the presenter be shown', not the boot gate."
+    ]
+  },
+  "promise_va": {
+    "value": null,
+    "hex": "unknown",
+    "confidence": "unknown",
+    "evidence": [
+      "A7CR does carry an await primitive, name string only: 'model::i_sequence::result_t model::i_sequence::impl::await_i(const uint32_t*, uint32_t)' at VA 0x4c0f880 (.rodata). Its signature is 'wait for a set of events (array + count)', structurally the A7C2 boot-future analogue.",
+      "no vtable slot or call site was tied to it in this pass: the adrp page 0x4c0f000 is referenced 20+ times and every hit inspected is a __FILE__/function-name log string, not a unique await_i dispatch reference.",
+      "string anchors available for the next pass: 'sequence_boot' 0x4c04370, 'sequence/sequence_boot.cpp' 0x4c14f4a, 'sequence_boot::run' 0x4c1510e, 'void model::sequence_boot::run_i()' 0x4c155b8, 'void model::sequence_boot::run_procam()' 0x4c153d8, typeinfo 'N5model13sequence_bootE' 0x4c14c08, 'sequence_cold_boot' 0x4c04345, 'sequence_ssbi_cold_boot' 0x4c04358.",
+      "typeinfo 0x4c14c08 is the entry point for resolving the vtable; unresolved, so the satisfier side (A7C2 'BB ready' analogue) is likewise unknown."
+    ],
+    "satisfier": "unknown"
+  },
+  "shooting_screen_id_candidates": [
+    {
+      "id": "0x308",
+      "decimal": 776,
+      "meaning": "scr0039_boot (boot screen), NOT the shooting main screen",
+      "confidence": "measured",
+      "evidence": "presenter factory 0x1dece20 assert branch loads 0x3ee76a8 = 'scr0039_boot_presenter::scr0039_boot_presenter(i_view&, i_caution_resource_getter&, display_layer_id_t, ds_screen_id, display_orientation_t)'; screengp typeinfo '22scr0039_boot_presenter' at 0x3edd8a8; controller strings '[scr0039_boot] ...' at 0x412c55b..0x412c808 and '23scr0039_boot_controller' at 0x412c520. create_screen(0x308) therefore builds the boot screen."
+    },
+    {
+      "id": "0x1cf",
+      "decimal": 463,
+      "meaning": "unknown (immediate passed to a thread-creation context, not proven to be a screen id)",
+      "confidence": "measured-immediate / semantics unknown",
+      "evidence": "0x36ec7f4 mov w0,#0x1cf ; 0x36ec7f8 strh w0,[x29,#136] ; 0x36ec800 bl osal_create_waitable_thread@plt, in the same function that indexes the 0x4c03ad0.. queue-name table at 0x58db370 and builds a 0x30-byte descriptor at 0x98a0000+0xf40. Because it is stored as a halfword into a stack context struct (not compared against a descriptor slot), it is not established as a screen id."
+    },
+    {
+      "id": "0x5d4",
+      "decimal": 1492,
+      "meaning": "code pointer, not a screen id",
+      "confidence": "measured / rejected",
+      "evidence": "0x36ec7e8 adrp x0,0x36ec000 ; 0x36ec7ec add x0,x0,#0x5d4 ; 0x36ec7f0 str x0,[x29,#120] — materialises a self-code address stored into the same stack struct; it is the entry constant, so it must not be read as an id."
+    }
+  ],
+  "shooting_screen_id_conclusion": {
+    "value": "unknown",
+    "confidence": "unknown",
+    "evidence": [
+      "23 `mov w?, #0x308` sites exist (0x16a7178, 0x1889354, 0x188fa28, 0x1aa0bb4, 0x1b24524, 0x1cfcdd4, 0x1cfcf7c, 0x1e78e1c, 0x209dd84, 0x20a0848, 0x20a08a8, 0x22e4c98, 0x23a3670/0x23a369c/0x23a36bc, 0x24883dc, 0x249cc04, 0x24a9e44, 0x255eae4, 0x2afff2c, 0x2d4cf88/0x2d4d0f8/0x2d4d260); 0 `movz w?,#0x308`. Each site was not classified as argument vs comparison vs struct offset, so no shooting main-screen id is asserted.",
+      "screen ids in A7CR are runtime arguments, not call-site literals: 0x1dece54 str w5,[x19,#8] stores the incoming kind, and 0x1dece00 mov w1,w20 / 0x1dece04 blr x2 pass it to i_view vtable +0x20. The productive search is therefore the w-register fill at the presenter_controller_manager::open_screen(cur,next,prev) equivalent, not immediates next to create_screen."
+    ]
+  },
+  "corrections": [
+    {
+      "claim": "appFw+0x1decf64 is a create_screen call site",
+      "measured": "it is the return address of an indirect `blr x8` (i_view vtable +0x10) at 0x1decf60; create_screen has zero direct bl callers",
+      "confidence": "measured"
+    },
+    {
+      "claim": "view dispatch table base is 0x58dbf28 (from a7cr-appfw-offsets.json, confidence=derived)",
+      "measured": "0x58dbf18: GOT 0x5b9d240 -> addend 0x58dbf18; .rela.dyn gives 0x58dbf20 -> 0x58dbf00, 0x58dbf28 -> 0x17cdb00, 0x58dbf30 -> 0x17cdbb4, 0x58dbf38 -> 0x17cdbe0, 0x58dbf40 -> 0x17b388c, 0x58dbf48 -> 0x17ce918. create_screen is slot +0x20 from the true base 0x58dbf18, so the 'slot0 at base+0x10' rule did not transfer from A7M4. The existing JSON is left unmodified; this is a flagged discrepancy.",
+      "confidence": "measured"
+    },
+    {
+      "claim": "analysis/appfw-decompile/corpus is an A7CR corpus",
+      "measured": "analysis/evidence/appFw.so is sha256 2ea02f7ecbc5bb917316fe8ef4ce5ffd87eb66efaae78ba2ce11420552df539b, size 99960744, but its bytes at the same VAs differ from A7CR (0x17cdbe0: fd 7b b0 a9 ... vs d6 5e 2e 91 ...; 0x17969f8 also differs). That corpus must not be used to read A7CR function bodies.",
+      "confidence": "measured"
+    }
+  ],
+  "artifacts": {
+    "created": [
+      "report/2026-12-08-a7cr-ui-bringup/boot-gate-appfw.md",
+      "runtime/analysis/a7cr-boot-gate.json",
+      "runtime/analysis/tmpdir/appfw.dis (413541392 B, derived, rebuildable in ~5 s with aarch64-linux-gnu-objdump -d)"
+    ],
+    "modified_firmware_or_py": "none",
+    "tmp_used": "none"
+  }
+}

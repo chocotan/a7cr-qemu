@@ -1,0 +1,113 @@
+{
+ "schema": "a7cr-appfw-offsets/1",
+ "generated": "2026-12-08",
+ "method": "static read-only; A7M4-verified method re-run on A7CR, no A7M4 offset carried over",
+ "tool": "final/a7cr-qemu/runtime/analysis/tools/a7cr_appfw_offsets.py",
+ "inputs": {
+  "a7cr_appfw": {
+   "path": "final/a7cr-qemu/runtime/analysis/menu-root/usr/lib/appFw.so",
+   "size": 99960744,
+   "sha256": "6848096ac8c0c736dd084ee813215c2937c055908c36660cf274ba7249db608e",
+   "pt_load0": "p_offset=0 p_vaddr=0 -> file_offset == VA for .text/.rodata/.rela.dyn",
+   "data_rel_ro_skew": "sh_addr 0x51b82a0 vs sh_offset 0x51a82a0 (+0x10000)"
+  },
+  "a7m4_appfw": {
+   "path": "final/a7m4-qemu/runtime/analysis/menu-root/usr/lib/appFw.so",
+   "size": 98212632,
+   "sha256": "1e1b9202eaa69198f20df03dbfdab2f103b206cc4ebcd2e7bd817e6a710018a2"
+  },
+  "a7cr_im": {
+   "path": "final/a7cr-qemu/runtime/analysis/menu-root/usr/bin/im.elf",
+   "size": 40920,
+   "sha256": "5171f576d8b76cfbf15581389183b390c445bd6ff9dd97fd6668c5f64e77dc91",
+   "note": "loader stub; byte-identical to A7M4 im.elf, not the appFw carrier"
+  },
+  "a7m4_im": {
+   "path": "final/a7m4-qemu/runtime/analysis/menu-root/usr/bin/im.elf",
+   "size": 40920,
+   "sha256": "5171f576d8b76cfbf15581389183b390c445bd6ff9dd97fd6668c5f64e77dc91"
+  }
+ },
+ "application_system_init": {
+  "va": 24734200,
+  "va_hex": "0x17969f8",
+  "file_offset": 24734200,
+  "section": ".text",
+  "evidence": "readelf -sW/.dynsym: sole named definition, FUNC GLOBAL DEFAULT size=264. Same method on A7M4 yields 0x183dbc0 size=232, matching the published value.",
+  "confidence": "measured"
+ },
+ "entry_thread": {
+  "va": null,
+  "va_hex": "unknown",
+  "file_offset": null,
+  "section": null,
+  "evidence": "A7M4 0x183dfe8 confirmed by disassembly as the uxengine_init2(&...) caller (sub sp,sp,#0xbc0 then bl uxengine_init2@plt). A7CR side not located: adrp+add xref scan returned 0 groups for this AND for the already-known A7CR create_screen, so the scanner is faulty and the 0 result is not negative evidence; raw 8-byte pointer scan only hit .dynsym contents. Marked unknown rather than guessed.",
+  "confidence": "unknown",
+  "next_step": "objdump -d window after A7CR 0x17969f8+0xe8, look for the bl uxengine_init2@plt caller; fix ADRP decode in a7cr_appfw_xref.py first"
+ },
+ "create_screen": {
+  "va": 24959968,
+  "va_hex": "0x17cdbe0",
+  "file_offset": 24959968,
+  "section": ".text",
+  "evidence": "Unique prologue constant cluster with Rd/Rn masked: movz #0x5e08 @0x17cdbe4, add #0x18c,lsl#12 @0x17cdbfc, add #0xe48 @0x17cdc04, movz #0xfa40 @0x17cdc10; function start = preceding stp x29,x30,[sp,#-256]! at 0x17cdbe0. Same scanner on A7M4 returns exactly 0x186a51c.",
+  "prologue_notes": "constants match A7M4 but registers do not: A7M4 add x1,x25 / mov x2, while A7CR uses x2/x23 and x3. Literal A7M4 bytes 91463321, 91392021 and d29f4802 occur 0 times in A7CR, so exact-word matching from A7M4 fails here.",
+  "confidence": "measured"
+ },
+ "dispatch_slot": {
+  "va": 58253112,
+  "va_hex": "0x58dbf38",
+  "file_offset": 58236728,
+  "file_offset_hex": "0x58cbf38",
+  "section": ".data.rel.ro",
+  "evidence": "Reached independently by the task brief's statement that slot0 holds the R_AARCH64_RELATIVE addend pointing at create_screen. Verified independently: .rela.dyn rela[567075], table entry at file offset 0xd0a4a0, r_offset=0x58dbf38, addend=0x17cdbe0, r_info type R_AARCH64_RELATIVE. Same query on A7M4 yields exactly the published 0x584e0a8 / 0x186a51c.",
+  "confidence": "measured"
+ },
+ "dispatch_base": {
+  "va": 58253096,
+  "va_hex": "0x58dbf28",
+  "file_offset": 58236712,
+  "file_offset_hex": "0x58cbf28",
+  "section": ".data.rel.ro",
+  "evidence": "Derived: slot 0 sits at base+0x10, the layout verified on A7M4 (0x584e098/0x584e0a8) and matching the A7C2 pair 0x58dbf28/0x58dbf38 quoted in the A7M4 report. Table header bytes at 0x58dbf28 not dumped.",
+  "confidence": "derived"
+ },
+ "appconfig_string": {
+  "va": 57662896,
+  "va_hex": "0x370cdb0",
+  "file_offset": 57662896,
+  "section": ".rodata",
+  "evidence": "Single occurrence of the bytes 'AppConfig\\0' in the mapped file image (whole-file byte scan).",
+  "confidence": "measured",
+  "correction": "A7M4 counterpart is 0x37b7680 (.rodata), not 0x5db99a8 as stated in the task brief. 0x5db99a8 lies in .bss (A7M4 .bss starts 0x5db9328) and has no file content, so it cannot be a literal."
+ },
+ "a7m4_known_recomputed": {
+  "application_system_init": {"va_hex": "0x183dbc0", "matches_published": true},
+  "create_screen": {"va_hex": "0x186a51c", "matches_published": true},
+  "dispatch_slot": {"va_hex": "0x584e0a8", "matches_published": true},
+  "appconfig_string": {"va_hex": "0x37b7680", "matches_published": false,
+                       "note": "task brief said 0x5db99a8; measured value is 0x37b7680"}
+ },
+ "portability": {
+  "constant_delta_holds": false,
+  "deltas": {
+   "application_system_init": -684488,
+   "application_system_init_hex": "-0xa71c8",
+   "create_screen": -641340,
+   "create_screen_hex": "-0x9c93c"
+  },
+  "text_block_identity": {
+   "block_size": 4096,
+   "blocks_compared": 8342,
+   "blocks_identical": 4,
+   "ratio": 0.0005
+  },
+  "conclusion": "A7CR and A7M4 appFw are independent builds; layouts are reordered. No A7M4 offset may be translated by a constant delta. A7CR dispatch slot at 0x58dbf38 vs A7M4 0x584e0a8 is a direct counterexample."
+ },
+ "open_items": [
+  "entry_thread unknown (see that key)",
+  "dispatch_base is derived; header bytes and slot count not verified",
+  "create_screen runtime invocation not dynamically verified; these are static addresses only",
+  "a7cr_appfw_xref.py ADRP decoding is faulty and must be fixed before its zero-result is trusted"
+ ]
+}
