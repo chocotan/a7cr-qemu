@@ -316,6 +316,13 @@ __attribute__((noreturn)) void __assert_fail(const char *assertion, const char *
 static int osal_snd_msg_impl(unsigned id, void *message)
 {
     setup();
+    if (id == 0x92840747u && message && size_next && size_next(message) >= 4 &&
+        ((const unsigned short *)message)[1] == 0x327u) {
+        static int once;
+        if (!once++) record("CMDX327_ENTER", id, message,
+                            (allocate_next?1:0)|(source_next?2:0)|(send_next?4:0)|(free_next?8:0),
+                            __builtin_return_address(0));
+    }
     {
         /* Temporary cold-boot visibility: every app-originated send, bounded. */
         static unsigned all_sends;
@@ -329,8 +336,15 @@ static int osal_snd_msg_impl(unsigned id, void *message)
         record("FRAME_LOCAL_SEND",id,message,0,__builtin_return_address(0));
     int audio_rc;
     if (getenv("A7CR_DISPLAY_MODEL") && a7cr_audio_dispatch(id,message,&audio_rc)) {
-        record("AUDIO_DISPATCH", id, message, audio_rc, __builtin_return_address(0));
-        return audio_rc;
+        /* The audio device model recognises its wire shapes by destination and
+           returns -1021/-1024 for anything else. Those are "not mine", not a
+           verdict on the message: claiming them made an unrelated 200d/0x327
+           send fail and abort the worker at bb_ipsx:906. */
+        if (audio_rc != -1021 && audio_rc != -1024) {
+            record("AUDIO_DISPATCH", id, message, audio_rc, __builtin_return_address(0));
+            return audio_rc;
+        }
+        record("AUDIO_NOT_MINE", id, message, audio_rc, __builtin_return_address(0));
     }
     /* A7C2 solution for the same wrapper: the 0x92840747 endpoint must be served,
         not refused (a refused send is fatal, appFw's send_and_wait_cmp_i asserts at
